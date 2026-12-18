@@ -21,8 +21,12 @@
 
 #include "MouseInput.h"
 #include "InputHandler.h"
+#include "KeyInput.h"
 
+#include "Game/UI/KeyBindings.h"
 #include "Game/UI/MouseHandler.h"
+#include "Game/UI/MiniMap.h"
+#include "Lua/LuaUI.h"
 #include "Rendering/GlobalRendering.h"
 #include "System/MainDefines.h"
 #include "System/SafeUtil.h"
@@ -64,8 +68,111 @@ IMouseInput::~IMouseInput()
 
 bool IMouseInput::HandleSDLMouseEvent(const SDL_Event& event)
 {
+	// Route secondary window mouse events to minimap (top half) and secondary LuaUI (bottom half)
+	if (globalRendering != nullptr && globalRendering->IsSecondaryWindowActive()) {
+		uint32_t evWinId = 0;
+		switch (event.type) {
+			case SDL_MOUSEMOTION:     evWinId = event.motion.windowID; break;
+			case SDL_MOUSEBUTTONDOWN:
+			case SDL_MOUSEBUTTONUP:   evWinId = event.button.windowID; break;
+			case SDL_MOUSEWHEEL:      evWinId = event.wheel.windowID;  break;
+			case SDL_WINDOWEVENT:     evWinId = event.window.windowID; break;
+			default: break;
+		}
+		if (evWinId != 0 && evWinId == globalRendering->sdlWindow2Id) {
+			static bool secMinimapOwned = false;
+			static int secActiveButton = 0;
+			switch (event.type) {
+				case SDL_MOUSEMOTION: {
+					const int prevX = globalRendering->secMouseX;
+					const int prevY = globalRendering->secMouseY;
+					globalRendering->secMouseX = event.motion.x;
+					globalRendering->secMouseY = event.motion.y;
+					globalRendering->secMouseInside = true;
+					const int dx = event.motion.x - prevX;
+					const int dy = event.motion.y - prevY;
+					if (secMinimapOwned && minimap != nullptr) {
+						globalRendering->renderingSecondaryWindow = true;
+						minimap->MouseMove(event.motion.x, event.motion.y, dx, dy, secActiveButton);
+						globalRendering->renderingSecondaryWindow = false;
+					} else if (luaUI != nullptr) {
+						const int luaY = globalRendering->win2SizeY - 1 - event.motion.y;
+						luaUI->SecondaryMouseMove(event.motion.x, luaY, dx, -dy, secActiveButton);
+					}
+				} break;
+				case SDL_MOUSEBUTTONDOWN: {
+					KeyInput::Update(keyBindings.GetFakeMetaKey());
+					globalRendering->secMouseX = event.button.x;
+					globalRendering->secMouseY = event.button.y;
+					globalRendering->secMouseInside = true;
+					const int btn = event.button.button;
+					if (btn >= 0 && btn < static_cast<int>(globalRendering->secMouseButtons.size()))
+						globalRendering->secMouseButtons[btn] = true;
+					secActiveButton = btn;
+					if (event.button.y < globalRendering->win2MinimapSizeY && minimap != nullptr) {
+						globalRendering->renderingSecondaryWindow = true;
+						secMinimapOwned = minimap->MousePress(event.button.x, event.button.y, btn);
+						globalRendering->renderingSecondaryWindow = false;
+					} else {
+						secMinimapOwned = false;
+						if (luaUI != nullptr) {
+							const int luaY = globalRendering->win2SizeY - 1 - event.button.y;
+							luaUI->SecondaryMousePress(event.button.x, luaY, btn);
+						}
+					}
+				} break;
+				case SDL_MOUSEBUTTONUP: {
+					KeyInput::Update(keyBindings.GetFakeMetaKey());
+					globalRendering->secMouseX = event.button.x;
+					globalRendering->secMouseY = event.button.y;
+					const int btn = event.button.button;
+					if (btn >= 0 && btn < static_cast<int>(globalRendering->secMouseButtons.size()))
+						globalRendering->secMouseButtons[btn] = false;
+					if (secMinimapOwned && minimap != nullptr) {
+						globalRendering->renderingSecondaryWindow = true;
+						minimap->MouseRelease(event.button.x, event.button.y, btn);
+						globalRendering->renderingSecondaryWindow = false;
+						secMinimapOwned = false;
+					} else if (luaUI != nullptr) {
+						const int luaY = globalRendering->win2SizeY - 1 - event.button.y;
+						luaUI->SecondaryMouseRelease(event.button.x, luaY, btn);
+					}
+					secActiveButton = 0;
+				} break;
+				case SDL_MOUSEWHEEL: {
+					const bool up = event.wheel.y > 0;
+					const float val = static_cast<float>(event.wheel.y);
+					if (globalRendering->secMouseY < globalRendering->win2MinimapSizeY && minimap != nullptr) {
+						globalRendering->renderingSecondaryWindow = true;
+						minimap->MouseWheel(up, val);
+						globalRendering->renderingSecondaryWindow = false;
+					} else if (luaUI != nullptr) {
+						luaUI->SecondaryMouseWheel(up, val);
+					}
+				} break;
+				case SDL_WINDOWEVENT: {
+					if (event.window.event == SDL_WINDOWEVENT_ENTER) {
+						globalRendering->secMouseInside = true;
+					} else if (event.window.event == SDL_WINDOWEVENT_LEAVE) {
+						globalRendering->secMouseInside = false;
+						globalRendering->secMouseX = -10000;
+						globalRendering->secMouseY = -10000;
+					}
+				} break;
+				default:
+					break;
+			}
+			return true;
+		}
+	}
+
 	switch (event.type) {
 		case SDL_MOUSEMOTION: {
+			if (globalRendering != nullptr && globalRendering->secMouseInside) {
+				globalRendering->secMouseInside = false;
+				globalRendering->secMouseX = -10000;
+				globalRendering->secMouseY = -10000;
+			}
 			mousepos = int2(event.motion.x, event.motion.y);
 
 			if (mouse != nullptr)
@@ -73,6 +180,8 @@ bool IMouseInput::HandleSDLMouseEvent(const SDL_Event& event)
 
 		} break;
 		case SDL_MOUSEBUTTONDOWN: {
+			if (globalRendering != nullptr && globalRendering->IsSecondaryWindowActive())
+				KeyInput::Update(keyBindings.GetFakeMetaKey());
 			mousepos = int2(event.button.x, event.button.y);
 
 			// suppress if the button is already held via input emulation
@@ -81,6 +190,8 @@ bool IMouseInput::HandleSDLMouseEvent(const SDL_Event& event)
 
 		} break;
 		case SDL_MOUSEBUTTONUP: {
+			if (globalRendering != nullptr && globalRendering->IsSecondaryWindowActive())
+				KeyInput::Update(keyBindings.GetFakeMetaKey());
 			mousepos = int2(event.button.x, event.button.y);
 
 			if (mouse != nullptr && !mouse->IsButtonEmulated(event.button.button))
@@ -95,6 +206,11 @@ bool IMouseInput::HandleSDLMouseEvent(const SDL_Event& event)
 		case SDL_WINDOWEVENT: {
 			switch (event.window.event) {
 				case SDL_WINDOWEVENT_ENTER: {
+					if (globalRendering != nullptr) {
+						globalRendering->secMouseInside = false;
+						globalRendering->secMouseX = -10000;
+						globalRendering->secMouseY = -10000;
+					}
 					if (mouse != nullptr)
 						mouse->WindowEnter();
 				} break;

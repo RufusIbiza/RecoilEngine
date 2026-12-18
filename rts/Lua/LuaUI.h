@@ -74,6 +74,13 @@ public: // call-ins
 
 	void ShockFront(const float3& pos, float power, float areaOfEffect, const float* distMod = NULL);
 
+	void DrawSecondaryScreen();
+	bool SecondaryMousePress(int x, int y, int button);
+	void SecondaryMouseMove(int x, int y, int dx, int dy, int button);
+	void SecondaryMouseRelease(int x, int y, int button);
+	bool SecondaryMouseWheel(bool up, float value);
+	void SecondaryViewResize(int w, int h);
+
 	static int GetWatchExplosionDef(lua_State* L);
 	static int SetWatchExplosionDef(lua_State* L);
 protected:
@@ -98,9 +105,15 @@ protected:
 	float shockFrontMinArea;
 	float shockFrontMinPower;
 	float shockFrontDistAdj;
+	int secondaryHandlerRef = -2; // LUA_NOREF
 
 private: // call-outs
 	static int SetShockFrontFactors(lua_State* L);
+	static int SetSecondaryWindowHandler(lua_State* L);
+	static int GetSecondaryViewGeometry(lua_State* L);
+	static int GetSecondaryMouseState(lua_State* L);
+	static int IsSecondaryWindowActive(lua_State* L);
+	static int GetRealWidgetHandler(lua_State* L);
 };
 
 

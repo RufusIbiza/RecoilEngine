@@ -118,6 +118,9 @@ private:
 	void DrawInputReceivers();
 	void DrawInputText();
 	void DrawInterfaceWidgets();
+public:
+	void DrawSecondaryWindow();
+private:
 
 	/// Format and display a chat message received over network
 	void HandleChatMsg(const ChatMessage& msg);

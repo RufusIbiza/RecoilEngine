@@ -30,6 +30,7 @@
 #include "LuaZip.h"
 #include "Game/Camera.h"
 #include "Game/GlobalUnsynced.h"
+#include "Rendering/GlobalRendering.h"
 #include "Sim/Misc/GlobalSynced.h"
 #include "Sim/Misc/LosHandler.h"
 #include "Sim/Units/CommandAI/CommandDescription.h"
@@ -173,6 +174,10 @@ CLuaUI::CLuaUI()
 
 CLuaUI::~CLuaUI()
 {
+	if (L != nullptr && secondaryHandlerRef != LUA_NOREF) {
+		luaL_unref(L, LUA_REGISTRYINDEX, secondaryHandlerRef);
+		secondaryHandlerRef = LUA_NOREF;
+	}
 	luaUI = nullptr;
 }
 
@@ -266,12 +271,303 @@ void CLuaUI::UpdateTeams()
 
 bool CLuaUI::LoadCFunctions(lua_State* L)
 {
-	lua_createtable(L, 0, 1);
+	lua_createtable(L, 0, 5);
 
 	REGISTER_LUA_CFUNC(SetShockFrontFactors);
+	REGISTER_LUA_CFUNC(SetSecondaryWindowHandler);
+	REGISTER_LUA_CFUNC(GetSecondaryViewGeometry);
+	REGISTER_LUA_CFUNC(GetSecondaryMouseState);
+	REGISTER_LUA_CFUNC(IsSecondaryWindowActive);
+	REGISTER_LUA_CFUNC(GetRealWidgetHandler);
 
 	lua_setglobal(L, "Spring");
 	return true;
+}
+
+int CLuaUI::GetRealWidgetHandler(lua_State* L)
+{
+	if (globalRendering == nullptr || !globalRendering->secondaryWindowEnabled)
+		return 0;
+
+	// First check global widgetHandler
+	lua_getglobal(L, "widgetHandler");
+	if (lua_istable(L, -1))
+		return 1;
+	lua_pop(L, 1);
+
+	// In BAR's barwidgets.lua, widgetHandler is a local upvalue of global DrawScreen
+	lua_getglobal(L, "DrawScreen");
+	if (lua_isfunction(L, -1)) {
+		for (int i = 1; i <= 16; ++i) {
+			const char* upName = lua_getupvalue(L, -1, i);
+			if (upName == nullptr)
+				break;
+			if (std::strcmp(upName, "widgetHandler") == 0 && lua_istable(L, -1)) {
+				lua_remove(L, -2); // remove DrawScreen closure
+				return 1;
+			}
+			lua_pop(L, 1);
+		}
+	}
+	lua_pop(L, 1);
+	return 0;
+}
+
+
+int CLuaUI::SetSecondaryWindowHandler(lua_State* L)
+{
+	if (luaUI == nullptr)
+		return 0;
+
+	if (luaUI->secondaryHandlerRef != LUA_NOREF) {
+		luaL_unref(L, LUA_REGISTRYINDEX, luaUI->secondaryHandlerRef);
+		luaUI->secondaryHandlerRef = LUA_NOREF;
+	}
+
+	if (lua_istable(L, 1)) {
+		lua_pushvalue(L, 1);
+		luaUI->secondaryHandlerRef = luaL_ref(L, LUA_REGISTRYINDEX);
+	}
+	return 0;
+}
+
+int CLuaUI::GetSecondaryViewGeometry(lua_State* L)
+{
+	if (globalRendering == nullptr || !globalRendering->IsSecondaryWindowActive()) {
+		lua_pushnumber(L, 0);
+		lua_pushnumber(L, 0);
+		lua_pushnumber(L, 0);
+		lua_pushnumber(L, 0);
+		lua_pushnumber(L, 0);
+		lua_pushnumber(L, 0);
+		return 6;
+	}
+	lua_pushnumber(L, globalRendering->win2SizeX);
+	lua_pushnumber(L, globalRendering->win2UiHeight);
+	lua_pushnumber(L, 0);
+	lua_pushnumber(L, 0);
+	lua_pushnumber(L, globalRendering->win2SizeX);
+	lua_pushnumber(L, globalRendering->win2SizeY);
+	return 6;
+}
+
+int CLuaUI::GetSecondaryMouseState(lua_State* L)
+{
+	if (globalRendering == nullptr || !globalRendering->IsSecondaryWindowActive()) {
+		lua_pushnumber(L, 0);
+		lua_pushnumber(L, 0);
+		lua_pushboolean(L, false);
+		lua_pushboolean(L, false);
+		lua_pushboolean(L, false);
+		lua_pushboolean(L, true);
+		return 6;
+	}
+	lua_pushnumber(L, globalRendering->secMouseX);
+	lua_pushnumber(L, globalRendering->win2SizeY - 1 - globalRendering->secMouseY);
+	lua_pushboolean(L, globalRendering->secMouseButtons[1]);
+	lua_pushboolean(L, globalRendering->secMouseButtons[2]);
+	lua_pushboolean(L, globalRendering->secMouseButtons[3]);
+	lua_pushboolean(L, !globalRendering->secMouseInside);
+	return 6;
+}
+
+int CLuaUI::IsSecondaryWindowActive(lua_State* L)
+{
+	lua_pushboolean(L, globalRendering != nullptr && globalRendering->secondaryWindowEnabled && globalRendering->sdlWindow2 != nullptr);
+	return 1;
+}
+
+void CLuaUI::DrawSecondaryScreen()
+{
+	if (L == nullptr || secondaryHandlerRef == LUA_NOREF || !globalRendering->IsSecondaryWindowActive())
+		return;
+
+	LUA_CALL_IN_CHECK(L);
+	luaL_checkstack(L, 6, __func__);
+
+	const int top = lua_gettop(L);
+	lua_rawgeti(L, LUA_REGISTRYINDEX, secondaryHandlerRef);
+	if (!lua_istable(L, -1)) {
+		lua_settop(L, top);
+		return;
+	}
+	lua_getfield(L, -1, "Draw");
+	if (!lua_isfunction(L, -1)) {
+		lua_settop(L, top);
+		return;
+	}
+
+	CGlobalRendering::ScopedSecondaryViewport scopedVp(globalRendering, true);
+	LuaOpenGL::EnableDrawScreen();
+	LuaOpenGL::SetDrawingEnabled(L, true);
+
+	lua_pushnumber(L, globalRendering->win2SizeX);
+	lua_pushnumber(L, globalRendering->win2UiHeight);
+	if (lua_pcall(L, 2, 0, 0) != 0) {
+		LOG_L(L_ERROR, "[CLuaUI::%s] %s", __func__, lua_tostring(L, -1));
+	}
+
+	LuaOpenGL::SetDrawingEnabled(L, false);
+	LuaOpenGL::DisableDrawScreen();
+	lua_settop(L, top);
+}
+
+bool CLuaUI::SecondaryMousePress(int x, int y, int button)
+{
+	if (L == nullptr || secondaryHandlerRef == LUA_NOREF || !globalRendering->IsSecondaryWindowActive())
+		return false;
+
+	LUA_CALL_IN_CHECK(L, false);
+	luaL_checkstack(L, 6, __func__);
+
+	const int top = lua_gettop(L);
+	lua_rawgeti(L, LUA_REGISTRYINDEX, secondaryHandlerRef);
+	if (!lua_istable(L, -1)) {
+		lua_settop(L, top);
+		return false;
+	}
+	lua_getfield(L, -1, "MousePress");
+	if (!lua_isfunction(L, -1)) {
+		lua_settop(L, top);
+		return false;
+	}
+
+	CGlobalRendering::ScopedSecondaryViewport scopedVp(globalRendering, false);
+	lua_pushnumber(L, x);
+	lua_pushnumber(L, y);
+	lua_pushnumber(L, button);
+	bool handled = false;
+	if (lua_pcall(L, 3, 1, 0) != 0) {
+		LOG_L(L_ERROR, "[CLuaUI::%s] %s", __func__, lua_tostring(L, -1));
+	} else {
+		handled = lua_toboolean(L, -1) != 0;
+	}
+	lua_settop(L, top);
+	return handled;
+}
+
+void CLuaUI::SecondaryMouseMove(int x, int y, int dx, int dy, int button)
+{
+	if (L == nullptr || secondaryHandlerRef == LUA_NOREF || !globalRendering->IsSecondaryWindowActive())
+		return;
+
+	LUA_CALL_IN_CHECK(L);
+	luaL_checkstack(L, 8, __func__);
+
+	const int top = lua_gettop(L);
+	lua_rawgeti(L, LUA_REGISTRYINDEX, secondaryHandlerRef);
+	if (!lua_istable(L, -1)) {
+		lua_settop(L, top);
+		return;
+	}
+	lua_getfield(L, -1, "MouseMove");
+	if (!lua_isfunction(L, -1)) {
+		lua_settop(L, top);
+		return;
+	}
+
+	CGlobalRendering::ScopedSecondaryViewport scopedVp(globalRendering, false);
+	lua_pushnumber(L, x);
+	lua_pushnumber(L, y);
+	lua_pushnumber(L, dx);
+	lua_pushnumber(L, dy);
+	lua_pushnumber(L, button);
+	if (lua_pcall(L, 5, 0, 0) != 0) {
+		LOG_L(L_ERROR, "[CLuaUI::%s] %s", __func__, lua_tostring(L, -1));
+	}
+	lua_settop(L, top);
+}
+
+void CLuaUI::SecondaryMouseRelease(int x, int y, int button)
+{
+	if (L == nullptr || secondaryHandlerRef == LUA_NOREF || !globalRendering->IsSecondaryWindowActive())
+		return;
+
+	LUA_CALL_IN_CHECK(L);
+	luaL_checkstack(L, 6, __func__);
+
+	const int top = lua_gettop(L);
+	lua_rawgeti(L, LUA_REGISTRYINDEX, secondaryHandlerRef);
+	if (!lua_istable(L, -1)) {
+		lua_settop(L, top);
+		return;
+	}
+	lua_getfield(L, -1, "MouseRelease");
+	if (!lua_isfunction(L, -1)) {
+		lua_settop(L, top);
+		return;
+	}
+
+	CGlobalRendering::ScopedSecondaryViewport scopedVp(globalRendering, false);
+	lua_pushnumber(L, x);
+	lua_pushnumber(L, y);
+	lua_pushnumber(L, button);
+	if (lua_pcall(L, 3, 0, 0) != 0) {
+		LOG_L(L_ERROR, "[CLuaUI::%s] %s", __func__, lua_tostring(L, -1));
+	}
+	lua_settop(L, top);
+}
+
+bool CLuaUI::SecondaryMouseWheel(bool up, float value)
+{
+	if (L == nullptr || secondaryHandlerRef == LUA_NOREF || !globalRendering->IsSecondaryWindowActive())
+		return false;
+
+	LUA_CALL_IN_CHECK(L, false);
+	luaL_checkstack(L, 6, __func__);
+
+	const int top = lua_gettop(L);
+	lua_rawgeti(L, LUA_REGISTRYINDEX, secondaryHandlerRef);
+	if (!lua_istable(L, -1)) {
+		lua_settop(L, top);
+		return false;
+	}
+	lua_getfield(L, -1, "MouseWheel");
+	if (!lua_isfunction(L, -1)) {
+		lua_settop(L, top);
+		return false;
+	}
+
+	CGlobalRendering::ScopedSecondaryViewport scopedVp(globalRendering, false);
+	lua_pushboolean(L, up);
+	lua_pushnumber(L, value);
+	bool handled = false;
+	if (lua_pcall(L, 2, 1, 0) != 0) {
+		LOG_L(L_ERROR, "[CLuaUI::%s] %s", __func__, lua_tostring(L, -1));
+	} else {
+		handled = lua_toboolean(L, -1) != 0;
+	}
+	lua_settop(L, top);
+	return handled;
+}
+
+void CLuaUI::SecondaryViewResize(int w, int h)
+{
+	if (L == nullptr || secondaryHandlerRef == LUA_NOREF || !globalRendering->IsSecondaryWindowActive())
+		return;
+
+	LUA_CALL_IN_CHECK(L);
+	luaL_checkstack(L, 6, __func__);
+
+	const int top = lua_gettop(L);
+	lua_rawgeti(L, LUA_REGISTRYINDEX, secondaryHandlerRef);
+	if (!lua_istable(L, -1)) {
+		lua_settop(L, top);
+		return;
+	}
+	lua_getfield(L, -1, "Resize");
+	if (!lua_isfunction(L, -1)) {
+		lua_settop(L, top);
+		return;
+	}
+
+	CGlobalRendering::ScopedSecondaryViewport scopedVp(globalRendering, false);
+	lua_pushnumber(L, w);
+	lua_pushnumber(L, h);
+	if (lua_pcall(L, 2, 0, 0) != 0) {
+		LOG_L(L_ERROR, "[CLuaUI::%s] %s", __func__, lua_tostring(L, -1));
+	}
+	lua_settop(L, top);
 }
 
 

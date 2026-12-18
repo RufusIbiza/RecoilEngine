@@ -1307,6 +1307,9 @@ int LuaOpenGL::DrawMiniMap(lua_State* L)
 	if (minimap == nullptr)
 		return 0;
 
+	if (globalRendering != nullptr && globalRendering->IsSecondaryWindowActive() && !globalRendering->renderingSecondaryWindow)
+		return 0;
+
 	if (drawMode != DRAW_SCREEN)
 		luaL_error(L, "gl.DrawMiniMap() can only be used within DrawScreenItems()");
 

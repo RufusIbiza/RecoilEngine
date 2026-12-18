@@ -3930,6 +3930,17 @@ int LuaUnsyncedRead::GetMouseState(lua_State* L)
 	assert(mouse != nullptr);
 	assert(globalRendering != nullptr);
 
+	if (globalRendering->renderingSecondaryWindow) {
+		lua_pushnumber(L, globalRendering->secMouseX);
+		lua_pushnumber(L, globalRendering->win2SizeY - 1 - globalRendering->secMouseY);
+		lua_pushboolean(L, globalRendering->secMouseButtons[1]);
+		lua_pushboolean(L, globalRendering->secMouseButtons[2]);
+		lua_pushboolean(L, globalRendering->secMouseButtons[3]);
+		lua_pushboolean(L, !globalRendering->secMouseInside);
+		lua_pushboolean(L, false);
+		return 7;
+	}
+
 	lua_pushnumber(L, mouse->lastx - globalRendering->viewPosX);
 	lua_pushnumber(L, globalRendering->viewSizeY - mouse->lasty - 1);
 

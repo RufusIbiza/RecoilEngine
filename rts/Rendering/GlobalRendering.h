@@ -48,6 +48,30 @@ public:
 	SDL_Window* GetWindow() { return sdlWindow; }
 	SDL_GLContext GetContext() { return glContext; }
 
+	bool CreateSecondaryWindow(const char* title);
+	void DestroySecondaryWindow();
+	void ShowSecondaryWindow(bool show);
+	void UpdateSecondaryWindowGeometry();
+	bool MakeCurrentSecondaryWindow() const;
+	bool MakeCurrentMainWindow() const;
+	void SwapSecondaryBuffers() const;
+	bool IsSecondaryWindowActive() const { return secondaryWindowEnabled && sdlWindow2 != nullptr && secondaryWindowVisible; }
+
+	struct ScopedSecondaryViewport {
+		CGlobalRendering* gr;
+		int savedViewPosX, savedViewPosY, savedViewSizeX, savedViewSizeY;
+		int savedWinSizeX, savedWinSizeY, savedScreenSizeX, savedScreenSizeY;
+		int savedWinPosX, savedWinPosY;
+		float savedPixelX, savedPixelY;
+		CMatrix44f savedScreenViewMatrix;
+		CMatrix44f savedScreenProjMatrix;
+		bool savedRenderingSecondary;
+		bool active;
+
+		explicit ScopedSecondaryViewport(CGlobalRendering* gr_, bool setGLViewport = true);
+		~ScopedSecondaryViewport();
+	};
+
 	void DestroyWindowAndContext();
 	void KillSDL() const;
 	void PostInit();
@@ -383,6 +407,25 @@ public:
 public:
 	SDL_Window* sdlWindow;
 	SDL_GLContext glContext;
+
+	// Secondary monitor window (shares glContext via SDL_GL_MakeCurrent)
+	SDL_Window* sdlWindow2 = nullptr;
+	uint32_t sdlWindowId = 0;
+	uint32_t sdlWindow2Id = 0;
+	bool secondaryWindowEnabled = false;
+	bool secondaryWindowVisible = false;
+	int secondaryWindowSettleFrames = 0;
+	bool renderingSecondaryWindow = false;
+	int win2SizeX = 0;
+	int win2SizeY = 0;
+	int win2UiHeight = 0;
+	int win2MinimapPosY = 0;
+	int win2MinimapSizeY = 0;
+	float secondaryWindowMinimapRatio = 0.5f;
+	int secMouseX = 0;
+	int secMouseY = 0;
+	bool secMouseInside = false;
+	std::array<bool, 6> secMouseButtons = {};
 public:
 	/**
 	* @brief maximum texture unit number
