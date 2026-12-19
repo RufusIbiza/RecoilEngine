@@ -113,6 +113,10 @@ private: // call-outs
 	static int GetSecondaryViewGeometry(lua_State* L);
 	static int GetSecondaryMouseState(lua_State* L);
 	static int IsSecondaryWindowActive(lua_State* L);
+	static int SetSecondaryWindowEnabled(lua_State* L);
+	static int SetSecondaryWindowResolution(lua_State* L);
+	static int SwapSecondaryWindowDisplays(lua_State* L);
+	static int GetSecondaryDisplayIndex(lua_State* L);
 	static int GetRealWidgetHandler(lua_State* L);
 };
 

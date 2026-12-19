@@ -52,6 +52,10 @@ public:
 	void DestroySecondaryWindow();
 	void ShowSecondaryWindow(bool show);
 	void UpdateSecondaryWindowGeometry();
+	int GetSecondaryDisplayIndex() const;
+	void SetSecondaryWindowEnabled(bool enabled);
+	void SetSecondaryWindowResolution(int w, int h, bool borderless);
+	void SwapSecondaryWindowDisplays();
 	bool MakeCurrentSecondaryWindow() const;
 	bool MakeCurrentMainWindow() const;
 	void SwapSecondaryBuffers() const;

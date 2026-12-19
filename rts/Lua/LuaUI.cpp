@@ -30,6 +30,7 @@
 #include "LuaZip.h"
 #include "Game/Camera.h"
 #include "Game/GlobalUnsynced.h"
+#include "Game/UI/MiniMap.h"
 #include "Rendering/GlobalRendering.h"
 #include "Sim/Misc/GlobalSynced.h"
 #include "Sim/Misc/LosHandler.h"
@@ -278,6 +279,10 @@ bool CLuaUI::LoadCFunctions(lua_State* L)
 	REGISTER_LUA_CFUNC(GetSecondaryViewGeometry);
 	REGISTER_LUA_CFUNC(GetSecondaryMouseState);
 	REGISTER_LUA_CFUNC(IsSecondaryWindowActive);
+	REGISTER_LUA_CFUNC(SetSecondaryWindowEnabled);
+	REGISTER_LUA_CFUNC(SetSecondaryWindowResolution);
+	REGISTER_LUA_CFUNC(SwapSecondaryWindowDisplays);
+	REGISTER_LUA_CFUNC(GetSecondaryDisplayIndex);
 	REGISTER_LUA_CFUNC(GetRealWidgetHandler);
 
 	lua_setglobal(L, "Spring");
@@ -374,6 +379,57 @@ int CLuaUI::GetSecondaryMouseState(lua_State* L)
 int CLuaUI::IsSecondaryWindowActive(lua_State* L)
 {
 	lua_pushboolean(L, globalRendering != nullptr && globalRendering->secondaryWindowEnabled && globalRendering->sdlWindow2 != nullptr);
+	return 1;
+}
+
+int CLuaUI::SetSecondaryWindowEnabled(lua_State* L)
+{
+	if (globalRendering == nullptr)
+		return 0;
+	const bool enabled = luaL_optboolean(L, 1, false);
+	globalRendering->SetSecondaryWindowEnabled(enabled);
+	if (minimap != nullptr)
+		minimap->UpdateGeometry();
+	if (enabled && luaUI != nullptr && globalRendering->IsSecondaryWindowActive())
+		luaUI->SecondaryViewResize(globalRendering->win2SizeX, globalRendering->win2UiHeight);
+	return 0;
+}
+
+int CLuaUI::SetSecondaryWindowResolution(lua_State* L)
+{
+	if (globalRendering == nullptr)
+		return 0;
+	const int w = luaL_checkint(L, 1);
+	const int h = luaL_checkint(L, 2);
+	const bool borderless = luaL_optboolean(L, 3, true);
+	globalRendering->SetSecondaryWindowResolution(w, h, borderless);
+	if (minimap != nullptr)
+		minimap->UpdateGeometry();
+	if (luaUI != nullptr && globalRendering->IsSecondaryWindowActive())
+		luaUI->SecondaryViewResize(globalRendering->win2SizeX, globalRendering->win2UiHeight);
+	return 0;
+}
+
+int CLuaUI::SwapSecondaryWindowDisplays(lua_State* L)
+{
+	if (globalRendering == nullptr)
+		return 0;
+	globalRendering->SwapSecondaryWindowDisplays();
+	if (minimap != nullptr)
+		minimap->UpdateGeometry();
+	if (luaUI != nullptr && globalRendering->IsSecondaryWindowActive())
+		luaUI->SecondaryViewResize(globalRendering->win2SizeX, globalRendering->win2UiHeight);
+	return 0;
+}
+
+int CLuaUI::GetSecondaryDisplayIndex(lua_State* L)
+{
+	if (globalRendering == nullptr) {
+		lua_pushnumber(L, 1);
+		return 1;
+	}
+	// 1-based display index to match LuaUI's WG.screenMode.GetDisplays()
+	lua_pushnumber(L, globalRendering->GetSecondaryDisplayIndex() + 1);
 	return 1;
 }
 
