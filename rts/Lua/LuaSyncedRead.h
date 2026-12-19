@@ -110,6 +110,7 @@ class LuaSyncedRead {
 		static int GetUnitTeam(lua_State* L);
 		static int GetUnitAllyTeam(lua_State* L);
 		static int GetUnitNeutral(lua_State* L);
+		static int GetUnitReclaimable(lua_State* L);
 		static int GetUnitHealth(lua_State* L);
 		static int GetUnitIsDead(lua_State* L);
 		static int GetUnitIsStunned(lua_State* L);
@@ -175,6 +176,7 @@ class LuaSyncedRead {
 
 		static int GetUnitBlocking(lua_State* L);
 		static int GetUnitMoveTypeData(lua_State* L);
+		static int GetUnitMaxWantedSpeed(lua_State* L);
 
 		static int GetUnitCommandCount(lua_State* L);
 		static int GetUnitCommands(lua_State* L);
@@ -209,6 +211,7 @@ class LuaSyncedRead {
 		static int GetFeatureTeam(lua_State* L);
 		static int GetFeatureAllyTeam(lua_State* L);
 		static int GetFeatureHealth(lua_State* L);
+		static int GetFeatureReclaimable(lua_State* L);
 		static int GetFeatureHeight(lua_State* L);
 		static int GetFeatureRadius(lua_State* L);
 		static int GetFeatureMass(lua_State* L);
@@ -263,6 +266,7 @@ class LuaSyncedRead {
 
 		static int TestMoveOrder(lua_State* L);
 		static int TestBuildOrder(lua_State* L);
+		static int TestBuildOrderOverlap(lua_State* L);
 		static int Pos2BuildPos(lua_State* L);
 		static int ClosestBuildPos(lua_State* L);
 
