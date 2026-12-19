@@ -13,7 +13,7 @@ This branch adds native multi-window support to Recoil Engine so the **minimap**
   - `CGame::DrawSecondaryWindow()` renders after Window 1's `SwapBuffers()`, drawing the interactive minimap in the top region (configurable via `SecondaryWindowMinimapRatio`) and secondary LuaUI widgets in the bottom region.
   - Suppresses duplicate minimap rendering on Window 1 (`CMiniMap::Draw` and `LuaOpenGL::DrawMiniMap`) and gates minimap hit-testing (`IsInside`, `IsAbove`, `MousePress`) to Window 2 so no ghost hitbox blocks clicks on the main screen.
 - **Secondary LuaUI Bridge** (`rts/Lua/LuaUI.{h,cpp}`, `rts/Lua/LuaUnsyncedRead.cpp`):
-  - Exposes `Spring.SetSecondaryWindowHandler(tbl)`, `Spring.GetSecondaryViewGeometry()`, `Spring.GetSecondaryMouseState()`, `Spring.IsSecondaryWindowActive()`, and `Spring.GetRealWidgetHandler()`.
+  - Exposes `Spring.SetSecondaryWindowHandler(tbl)`, `Spring.GetSecondaryViewGeometry()`, `Spring.GetSecondaryMouseState()`, `Spring.IsSecondaryWindowActive()`, `Spring.GetSecondaryDisplayIndex()`, `Spring.SetSecondaryWindowEnabled(enabled)`, `Spring.SetSecondaryWindowResolution(w, h, [borderless])`, `Spring.SwapSecondaryWindowDisplays()`, and `Spring.GetRealWidgetHandler()`.
   - Routes `Spring.GetMouseState()` to secondary window coordinates while secondary LuaUI is drawing or handling input.
 - **Cross-Window Input & Wayland Modifiers** (`rts/System/Input/MouseInput.cpp`, `rts/System/Input/KeyInput.cpp`, `rts/System/SpringApp.cpp`):
   - Routes Window 2 mouse motion, press, release, and wheel events to the minimap (top region) or secondary LuaUI (bottom region), and clears secondary hover coordinates on leave / main-window enter.
@@ -25,6 +25,9 @@ This branch adds native multi-window support to Recoil Engine so the **minimap**
 | `SecondaryWindow` | `0` | Set to `1` to enable the secondary monitor window during gameplay. |
 | `SecondaryWindowDisplay` | `-1` | SDL display index for Window 2 (`-1` auto-selects the non-primary display). |
 | `SecondaryWindowBorderless` | `1` | Create Window 2 as a borderless fullscreen-sized window on its display. |
+| `SecondaryWindowXResolution` | `0` | Width of Window 2 in pixels (`0` = native display width). |
+| `SecondaryWindowYResolution` | `0` | Height of Window 2 in pixels (`0` = native display height). |
+| `SecondaryWindowSwap` | `0` | Swap which monitor hosts the main game window vs. the secondary tactical window. |
 | `SecondaryWindowMinimapRatio` | `0.5` | Fraction of Window 2 height allocated to the top minimap (`0.0–1.0`); the remainder hosts secondary LuaUI. |
 
 ### Linux / Wayland Notes
