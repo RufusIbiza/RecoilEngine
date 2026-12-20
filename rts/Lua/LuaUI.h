@@ -74,6 +74,13 @@ public: // call-ins
 
 	void ShockFront(const float3& pos, float power, float areaOfEffect, const float* distMod = NULL);
 
+	void DrawAuxScreen(int auxId);
+	bool AuxMousePress(int auxId, int x, int y, int button);
+	void AuxMouseMove(int auxId, int x, int y, int dx, int dy, int button);
+	void AuxMouseRelease(int auxId, int x, int y, int button);
+	bool AuxMouseWheel(int auxId, bool up, float value);
+	void AuxViewResize(int auxId, int w, int h);
+
 	void DrawSecondaryScreen();
 	bool SecondaryMousePress(int x, int y, int button);
 	void SecondaryMouseMove(int x, int y, int dx, int dy, int button);
@@ -106,8 +113,10 @@ protected:
 	float shockFrontMinPower;
 	float shockFrontDistAdj;
 	int secondaryHandlerRef = -2; // LUA_NOREF
+	spring::unordered_map<int, int> auxHandlerRefs; // auxId -> luaL_ref
 
 private: // call-outs
+	int GetAuxHandlerRef(int auxId) const;
 	static int SetShockFrontFactors(lua_State* L);
 	static int SetSecondaryWindowHandler(lua_State* L);
 	static int GetSecondaryViewGeometry(lua_State* L);
@@ -117,6 +126,13 @@ private: // call-outs
 	static int SetSecondaryWindowResolution(lua_State* L);
 	static int SwapSecondaryWindowDisplays(lua_State* L);
 	static int GetSecondaryDisplayIndex(lua_State* L);
+	static int CreateAuxWindow(lua_State* L);
+	static int DestroyAuxWindow(lua_State* L);
+	static int ShowAuxWindow(lua_State* L);
+	static int SetAuxWindowResolution(lua_State* L);
+	static int GetAuxWindowCount(lua_State* L);
+	static int GetAuxWindowGeometry(lua_State* L);
+	static int SetAuxWindowHandler(lua_State* L);
 	static int GetRealWidgetHandler(lua_State* L);
 };
 

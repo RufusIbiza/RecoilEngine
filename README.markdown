@@ -5,30 +5,32 @@
 This branch adds native multi-window support to Recoil Engine so the **minimap** and **LuaUI tactical panels** (Build Menu, Order Menu, Unit Info, Player List, Music/FPS, Unit Groups, Idle Builders, Tooltips) can run in a dedicated second SDL2 window on a secondary monitor—including mixed landscape + portrait setups—while keeping the main 3D battlefield uncluttered on the primary display.
 
 ### Key Engine Changes
-- **Secondary Window & Shared GL Context** (`rts/Rendering/GlobalRendering.{h,cpp}`):
-  - Creates a secondary SDL2 window (`sdlWindow2`) on the non-main display sharing the primary OpenGL context via `SDL_GL_MakeCurrent`.
-  - Adds `ScopedSecondaryViewport` RAII helper to swap `viewSizeX/Y`, `winSizeX/Y`, screen projection/view matrices, and `glViewport` while rendering or handling input for Window 2.
-  - Locks the primary window to the landscape display under Wayland (`SDL_WINDOW_FULLSCREEN_DESKTOP`) and disables cursor grabbing while the secondary window is active so the mouse glides freely across monitors.
+- **Auxiliary Windows Array & Shared GL Context** (`rts/Rendering/GlobalRendering.{h,cpp}`):
+  - Supports an arbitrary number of auxiliary SDL2 windows (`std::vector<AuxWindow> auxWindows`), each sharing the primary OpenGL context via `SDL_GL_MakeCurrent`, so 2, 3, or more monitors/surfaces (such as a portrait tactical display plus additional hardware/touch screens) can be hosted simultaneously.
+  - Adds `ScopedSecondaryViewport` RAII helper to swap `viewSizeX/Y`, `winSizeX/Y`, screen projection/view matrices, and `glViewport` for any active auxiliary window while rendering or handling input.
+  - Sets `SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH=1` in C++ when auxiliary windows are active, enforces mutual exclusion with `DualScreenMode`, locks the primary window to the landscape display under Wayland (`SDL_WINDOW_FULLSCREEN_DESKTOP`), and disables cursor grabbing so the mouse glides freely across monitors.
 - **Secondary Window Rendering & Minimap Routing** (`rts/Game/Game.{h,cpp}`, `rts/Game/UI/MiniMap.{h,cpp}`, `rts/Lua/LuaOpenGL.cpp`):
-  - `CGame::DrawSecondaryWindow()` renders after Window 1's `SwapBuffers()`, drawing the interactive minimap in the top region (configurable via `SecondaryWindowMinimapRatio`) and secondary LuaUI widgets in the bottom region.
-  - Suppresses duplicate minimap rendering on Window 1 (`CMiniMap::Draw` and `LuaOpenGL::DrawMiniMap`) and gates minimap hit-testing (`IsInside`, `IsAbove`, `MousePress`) to Window 2 so no ghost hitbox blocks clicks on the main screen.
-- **Secondary LuaUI Bridge** (`rts/Lua/LuaUI.{h,cpp}`, `rts/Lua/LuaUnsyncedRead.cpp`):
-  - Exposes `Spring.SetSecondaryWindowHandler(tbl)`, `Spring.GetSecondaryViewGeometry()`, `Spring.GetSecondaryMouseState()`, `Spring.IsSecondaryWindowActive()`, `Spring.GetSecondaryDisplayIndex()`, `Spring.SetSecondaryWindowEnabled(enabled)`, `Spring.SetSecondaryWindowResolution(w, h, [borderless])`, `Spring.SwapSecondaryWindowDisplays()`, and `Spring.GetRealWidgetHandler()`.
-  - Routes `Spring.GetMouseState()` to secondary window coordinates while secondary LuaUI is drawing or handling input.
+  - `CGame::DrawSecondaryWindow()` (instrumented with `RECOIL_DETAILED_TRACY_ZONE` and `SCOPED_TIMER`) iterates over all visible auxiliary windows after Window 1's `SwapBuffers()`, rendering the interactive minimap on any window configured with `drawMinimap` and dispatching per-window LuaUI callbacks.
+  - Suppresses duplicate minimap rendering on Window 1 (`CMiniMap::Draw` and `LuaOpenGL::DrawMiniMap`) and gates minimap hit-testing (`IsInside`, `IsAbove`, `MousePress`) to the auxiliary window so no ghost hitbox blocks clicks on the main screen.
+- **Auxiliary Window LuaUI Bridge** (`rts/Lua/LuaUI.{h,cpp}`, `rts/Lua/LuaUnsyncedRead.cpp`):
+  - Generic multi-window API (all annotated with LuaDoc): `Spring.CreateAuxWindow(opts)`, `Spring.DestroyAuxWindow(auxId)`, `Spring.ShowAuxWindow(auxId, show)`, `Spring.SetAuxWindowResolution(auxId, w, h, [borderless])`, `Spring.GetAuxWindowCount()`, `Spring.GetAuxWindowGeometry(auxId)`, and `Spring.SetAuxWindowHandler(auxId, tbl)`.
+  - Convenience primary-secondary API (backed by `auxWindows[0]`): `Spring.SetSecondaryWindowHandler(tbl)`, `Spring.GetSecondaryViewGeometry()`, `Spring.GetSecondaryMouseState()`, `Spring.IsSecondaryWindowActive()`, `Spring.GetSecondaryDisplayIndex()`, `Spring.SetSecondaryWindowEnabled(enabled)`, `Spring.SetSecondaryWindowResolution(w, h, [borderless])`, and `Spring.SwapSecondaryWindowDisplays()`.
+  - Routes `Spring.GetMouseState()` to the active auxiliary window's coordinates while it is drawing or handling input.
 - **Cross-Window Input & Wayland Modifiers** (`rts/System/Input/MouseInput.cpp`, `rts/System/Input/KeyInput.cpp`, `rts/System/SpringApp.cpp`):
-  - Routes Window 2 mouse motion, press, release, and wheel events to the minimap (top region) or secondary LuaUI (bottom region), and clears secondary hover coordinates on leave / main-window enter.
-  - Syncs `KeyInput` modifier state (`Shift`/`Ctrl`/`Alt`) on mouse events and suppresses Wayland `wl_keyboard.leave`/`enter` synthetic `SDL_KEYUP`/`SDL_KEYDOWN` edges when focus transfers between Window 1 and Window 2, preserving Shift+left-click build queueing and hotkeys across monitors.
+  - Routes mouse motion, press, release, wheel, and resize events for every auxiliary window by SDL window ID, and clears auxiliary hover states on leave / main-window enter.
+  - Syncs `KeyInput` modifier state (`Shift`/`Ctrl`/`Alt`, gated on `HasActiveAuxWindow()`) on mouse events and suppresses Wayland `wl_keyboard.leave`/`enter` synthetic `SDL_KEYUP`/`SDL_KEYDOWN` edges when focus transfers between windows.
 
 ### Configuration (`springsettings.cfg`)
 | Key | Default | Description |
 | --- | --- | --- |
-| `SecondaryWindow` | `0` | Set to `1` to enable the secondary monitor window during gameplay. |
+| `SecondaryWindow` | `0` | Set to `1` to enable the primary auxiliary monitor window during gameplay (mutually exclusive with `DualScreenMode`). |
+| `SecondaryWindowTitle` | `"Recoil - Secondary Display"` | Window title for the primary auxiliary display window. |
 | `SecondaryWindowDisplay` | `-1` | SDL display index for Window 2 (`-1` auto-selects the non-primary display). |
 | `SecondaryWindowBorderless` | `1` | Create Window 2 as a borderless fullscreen-sized window on its display. |
 | `SecondaryWindowXResolution` | `0` | Width of Window 2 in pixels (`0` = native display width). |
 | `SecondaryWindowYResolution` | `0` | Height of Window 2 in pixels (`0` = native display height). |
 | `SecondaryWindowSwap` | `0` | Swap which monitor hosts the main game window vs. the secondary tactical window. |
-| `SecondaryWindowMinimapRatio` | `0.5` | Fraction of Window 2 height allocated to the top minimap (`0.0–1.0`); the remainder hosts secondary LuaUI. |
+| `SecondaryWindowMinimapRatio` | `0.5` | Fraction of Window 2 height allocated to the top minimap (`0.2–0.8`); the remainder hosts auxiliary LuaUI. |
 
 ### Linux / Wayland Notes
 - On NVIDIA Linux systems, run natively on Wayland EGL (`SDL_VIDEODRIVER=wayland`) rather than XWayland GLX (NVIDIA's GLX driver hits `BadAlloc` when switching a shared context between two full-resolution windows).

@@ -1107,27 +1107,30 @@ bool SpringApp::MainEventHandler(const SDL_Event& event)
 	static std::array<bool, SDL_NUM_SCANCODES> secKeyHeld{};
 	switch (event.type) {
 		case SDL_WINDOWEVENT: {
-			if (globalRendering != nullptr && globalRendering->sdlWindow2 != nullptr && event.window.windowID == globalRendering->sdlWindow2Id) {
-				switch (event.window.event) {
-					case SDL_WINDOWEVENT_SIZE_CHANGED: {
-						globalRendering->UpdateSecondaryWindowGeometry();
-						if (minimap != nullptr)
-							minimap->UpdateGeometry();
-						if (luaUI != nullptr)
-							luaUI->SecondaryViewResize(globalRendering->win2SizeX, globalRendering->win2UiHeight);
-					} break;
-					case SDL_WINDOWEVENT_FOCUS_GAINED: {
-						KeyInput::Update(keyBindings.GetFakeMetaKey());
-					} break;
-					case SDL_WINDOWEVENT_FOCUS_LOST: {
-					} break;
-					case SDL_WINDOWEVENT_CLOSE: {
-						globalRendering->ShowSecondaryWindow(false);
-					} break;
-					default:
-						break;
+			if (globalRendering != nullptr && !globalRendering->auxWindows.empty()) {
+				if (CGlobalRendering::AuxWindow* aw = globalRendering->FindAuxWindowBySDLId(event.window.windowID)) {
+					switch (event.window.event) {
+						case SDL_WINDOWEVENT_SIZE_CHANGED: {
+							globalRendering->UpdateAuxWindowGeometry(*aw);
+							globalRendering->SyncPrimaryAuxLegacyFields();
+							if (aw->drawMinimap && minimap != nullptr)
+								minimap->UpdateGeometry();
+							if (luaUI != nullptr)
+								luaUI->AuxViewResize(aw->id, aw->sizeX, aw->uiHeight);
+						} break;
+						case SDL_WINDOWEVENT_FOCUS_GAINED: {
+							KeyInput::Update(keyBindings.GetFakeMetaKey());
+						} break;
+						case SDL_WINDOWEVENT_FOCUS_LOST: {
+						} break;
+						case SDL_WINDOWEVENT_CLOSE: {
+							globalRendering->ShowAuxWindow(aw->id, false);
+						} break;
+						default:
+							break;
+					}
+					return true;
 				}
-				return true;
 			}
 			switch (event.window.event) {
 				case SDL_WINDOWEVENT_MOVED: {
@@ -1237,11 +1240,11 @@ bool SpringApp::MainEventHandler(const SDL_Event& event)
 				case SDL_WINDOWEVENT_FOCUS_LOST: {
 					Watchdog::ClearTimer(WDT_MAIN, true);
 
-					// When moving focus between our own main and secondary windows, preserve modifier keys (e.g. Shift for build queueing)!
-					if (globalRendering != nullptr && globalRendering->IsSecondaryWindowActive() &&
-					    (globalRendering->secMouseInside ||
-					     SDL_GetKeyboardFocus() == globalRendering->sdlWindow2 ||
-					     SDL_GetMouseFocus() == globalRendering->sdlWindow2)) {
+					// When moving focus between our own main and auxiliary windows, preserve modifier keys (e.g. Shift for build queueing)!
+					if (globalRendering != nullptr && globalRendering->HasActiveAuxWindow() &&
+					    (globalRendering->IsAnyAuxMouseInside() ||
+					     globalRendering->IsAuxSDLWindow(SDL_GetKeyboardFocus()) ||
+					     globalRendering->IsAuxSDLWindow(SDL_GetMouseFocus()))) {
 						break;
 					}
 
@@ -1322,7 +1325,7 @@ bool SpringApp::MainEventHandler(const SDL_Event& event)
 			// focus transfers between our own main and secondary windows for a key that
 			// was already held down (prevents duplicate KeyPress events in LuaUI).
 			const SDL_Scancode sc = event.key.keysym.scancode;
-			if (globalRendering != nullptr && globalRendering->IsSecondaryWindowActive() && sc < SDL_NUM_SCANCODES) {
+			if (globalRendering != nullptr && globalRendering->HasActiveAuxWindow() && sc < SDL_NUM_SCANCODES) {
 				if (secKeyHeld[sc] && !event.key.repeat)
 					break;
 				secKeyHeld[sc] = true;
@@ -1348,7 +1351,7 @@ bool SpringApp::MainEventHandler(const SDL_Event& event)
 			// while the key is still physically held (kbState[sc] is already 1 again
 			// from wl_keyboard.enter on the other window).
 			const SDL_Scancode sc = event.key.keysym.scancode;
-			if (globalRendering != nullptr && globalRendering->IsSecondaryWindowActive() && sc < SDL_NUM_SCANCODES) {
+			if (globalRendering != nullptr && globalRendering->HasActiveAuxWindow() && sc < SDL_NUM_SCANCODES) {
 				const uint8_t* kb = SDL_GetKeyboardState(nullptr);
 				if (kb != nullptr && kb[sc] != 0)
 					break;

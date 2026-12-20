@@ -1259,6 +1259,7 @@ void CMiniMap::UpdateTextureCache()
 
 void CMiniMap::DrawForSecondaryWindow()
 {
+	RECOIL_DETAILED_TRACY_ZONE;
 	if (curDim.x <= 0 || curDim.y <= 0)
 		return;
 

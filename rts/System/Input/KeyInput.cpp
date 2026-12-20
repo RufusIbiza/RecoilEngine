@@ -11,6 +11,7 @@
 #include <SDL_stdinc.h>
 
 #include "KeyInput.h"
+#include "Rendering/GlobalRendering.h"
 
 /**
 * @brief keys
@@ -120,12 +121,14 @@ namespace KeyInput {
 		const uint8_t* kbState = SDL_GetKeyboardState(&numKeys);
 
 		keyMods = SDL_GetModState();
-		if (kbState[SDL_SCANCODE_LSHIFT] || kbState[SDL_SCANCODE_RSHIFT])
-			keyMods = SDL_Keymod(keyMods | KMOD_SHIFT);
-		if (kbState[SDL_SCANCODE_LCTRL] || kbState[SDL_SCANCODE_RCTRL])
-			keyMods = SDL_Keymod(keyMods | KMOD_CTRL);
-		if (kbState[SDL_SCANCODE_LALT] || kbState[SDL_SCANCODE_RALT])
-			keyMods = SDL_Keymod(keyMods | KMOD_ALT);
+		if (globalRendering != nullptr && globalRendering->HasActiveAuxWindow()) {
+			if (kbState[SDL_SCANCODE_LSHIFT] || kbState[SDL_SCANCODE_RSHIFT])
+				keyMods = SDL_Keymod(keyMods | KMOD_SHIFT);
+			if (kbState[SDL_SCANCODE_LCTRL] || kbState[SDL_SCANCODE_RCTRL])
+				keyMods = SDL_Keymod(keyMods | KMOD_CTRL);
+			if (kbState[SDL_SCANCODE_LALT] || kbState[SDL_SCANCODE_RALT])
+				keyMods = SDL_Keymod(keyMods | KMOD_ALT);
+		}
 
 		keyVec.clear();
 		keyVec.reserve(numKeys);

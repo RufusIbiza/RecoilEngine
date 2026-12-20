@@ -1621,81 +1621,93 @@ bool CGame::Draw() {
 
 void CGame::DrawSecondaryWindow()
 {
-	if (globalRendering == nullptr || !globalRendering->secondaryWindowEnabled)
+	RECOIL_DETAILED_TRACY_ZONE;
+	if (globalRendering == nullptr)
 		return;
 
-	if (!globalRendering->secondaryWindowVisible) {
+	// Ensure the configured primary secondary window is shown once in-game
+	if (globalRendering->secondaryWindowEnabled && !globalRendering->secondaryWindowVisible) {
 		globalRendering->ShowSecondaryWindow(true);
 		if (minimap != nullptr)
 			minimap->UpdateGeometry();
 		return;
 	}
 
-	if (globalRendering->secondaryWindowSettleFrames > 0) {
-		--globalRendering->secondaryWindowSettleFrames;
-		if (globalRendering->secondaryWindowSettleFrames == 0 && minimap != nullptr) {
-			globalRendering->UpdateSecondaryWindowGeometry();
-			minimap->UpdateGeometry();
+	if (globalRendering->auxWindows.empty())
+		return;
+
+	SCOPED_TIMER("Draw::SecondaryWindow");
+	bool drewAny = false;
+
+	for (auto& aw : globalRendering->auxWindows) {
+		if (aw.sdlWindow == nullptr || !aw.visible)
+			continue;
+
+		if (aw.settleFrames > 0) {
+			--aw.settleFrames;
+			if (aw.settleFrames == 0) {
+				globalRendering->UpdateAuxWindowGeometry(aw);
+				globalRendering->SyncPrimaryAuxLegacyFields();
+				if (aw.drawMinimap && minimap != nullptr)
+					minimap->UpdateGeometry();
+			}
+			continue;
 		}
-		return;
+
+		glBindVertexArray(0);
+		glUseProgram(0);
+		glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+		if (!globalRendering->MakeCurrentAuxWindow(aw))
+			continue;
+
+		drewAny = true;
+		glBindFramebuffer(GL_FRAMEBUFFER, 0);
+		glDisable(GL_SCISSOR_TEST);
+		glDisable(GL_DEPTH_TEST);
+		glViewport(0, 0, aw.sizeX, aw.sizeY);
+		glClearColor(0.05f, 0.06f, 0.08f, 1.0f);
+		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+		if (aw.drawMinimap && aw.minimapSizeY > 0 && minimap != nullptr) {
+			minimap->DrawForSecondaryWindow();
+
+			// Subtle horizontal divider line between minimap and UI area
+			glViewport(0, 0, aw.sizeX, aw.sizeY);
+			glMatrixMode(GL_PROJECTION);
+			glPushMatrix();
+			glLoadIdentity();
+			gluOrtho2D(0.0, aw.sizeX, 0.0, aw.sizeY);
+			glMatrixMode(GL_MODELVIEW);
+			glPushMatrix();
+			glLoadIdentity();
+			glDisable(GL_TEXTURE_2D);
+			glColor4f(0.25f, 0.30f, 0.38f, 1.0f);
+			glBegin(GL_LINES);
+				glVertex2f(0.0f, static_cast<float>(aw.uiHeight));
+				glVertex2f(static_cast<float>(aw.sizeX), static_cast<float>(aw.uiHeight));
+			glEnd();
+			glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+			glPopMatrix();
+			glMatrixMode(GL_PROJECTION);
+			glPopMatrix();
+			glMatrixMode(GL_MODELVIEW);
+		}
+
+		if (luaUI != nullptr) {
+			luaUI->DrawAuxScreen(aw.id);
+		}
+
+		glBindVertexArray(0);
+		glUseProgram(0);
+		globalRendering->SwapAuxWindowBuffers(aw);
 	}
 
-	if (!globalRendering->IsSecondaryWindowActive())
-		return;
-
-	glBindVertexArray(0);
-	glUseProgram(0);
-	glBindFramebuffer(GL_FRAMEBUFFER, 0);
-
-	if (!globalRendering->MakeCurrentSecondaryWindow())
-		return;
-
-	glBindFramebuffer(GL_FRAMEBUFFER, 0);
-	glDisable(GL_SCISSOR_TEST);
-	glDisable(GL_DEPTH_TEST);
-	glViewport(0, 0, globalRendering->win2SizeX, globalRendering->win2SizeY);
-	glClearColor(0.05f, 0.06f, 0.08f, 1.0f);
-	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-
-	// Top half: interactive minimap
-	if (minimap != nullptr) {
-		minimap->DrawForSecondaryWindow();
+	if (drewAny) {
+		globalRendering->MakeCurrentMainWindow();
+		globalRendering->LoadViewport();
+		glEnable(GL_DEPTH_TEST);
 	}
-
-	// Subtle horizontal divider line between top minimap and bottom UI
-	{
-		glViewport(0, 0, globalRendering->win2SizeX, globalRendering->win2SizeY);
-		glMatrixMode(GL_PROJECTION);
-		glPushMatrix();
-		glLoadIdentity();
-		gluOrtho2D(0.0, globalRendering->win2SizeX, 0.0, globalRendering->win2SizeY);
-		glMatrixMode(GL_MODELVIEW);
-		glPushMatrix();
-		glLoadIdentity();
-		glDisable(GL_TEXTURE_2D);
-		glColor4f(0.25f, 0.30f, 0.38f, 1.0f);
-		glBegin(GL_LINES);
-			glVertex2f(0.0f, static_cast<float>(globalRendering->win2UiHeight));
-			glVertex2f(static_cast<float>(globalRendering->win2SizeX), static_cast<float>(globalRendering->win2UiHeight));
-		glEnd();
-		glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
-		glPopMatrix();
-		glMatrixMode(GL_PROJECTION);
-		glPopMatrix();
-		glMatrixMode(GL_MODELVIEW);
-	}
-
-	// Bottom half: secondary LuaUI widgets (Build menu, Order menu, Selected Units, Info, Tooltip)
-	if (luaUI != nullptr) {
-		luaUI->DrawSecondaryScreen();
-	}
-
-	glBindVertexArray(0);
-	glUseProgram(0);
-	globalRendering->SwapSecondaryBuffers();
-	globalRendering->MakeCurrentMainWindow();
-	globalRendering->LoadViewport();
-	glEnable(GL_DEPTH_TEST);
 }
 
 
