@@ -35,6 +35,8 @@
 #include "Game/GameVersion.h"
 #include "Game/GameController.h"
 #include "Game/Game.h"
+#include "Game/UI/MiniMap.h"
+#include "Lua/LuaUI.h"
 #include "Game/GlobalUnsynced.h"
 #include "Game/PreGame.h"
 #include "Game/UI/KeyBindings.h"
@@ -904,6 +906,9 @@ bool SpringApp::Update()
 
 	// always swap by default, not doing so can upset some drivers
 	globalRendering->SwapBuffers(swap, false);
+	if (swap && game != nullptr && activeController == game) {
+		game->DrawSecondaryWindow();
+	}
 	return retc;
 }
 
@@ -1094,8 +1099,34 @@ static void RequestQuit()
 
 bool SpringApp::MainEventHandler(const SDL_Event& event)
 {
+	static std::array<bool, SDL_NUM_SCANCODES> secKeyHeld{};
 	switch (event.type) {
 		case SDL_WINDOWEVENT: {
+			if (globalRendering != nullptr && !globalRendering->auxWindows.empty()) {
+				if (CGlobalRendering::AuxWindow* aw = globalRendering->FindAuxWindowBySDLId(event.window.windowID)) {
+					switch (event.window.event) {
+						case SDL_WINDOWEVENT_SIZE_CHANGED: {
+							globalRendering->UpdateAuxWindowGeometry(*aw);
+							globalRendering->SyncPrimaryAuxLegacyFields();
+							if (aw->drawMinimap && minimap != nullptr)
+								minimap->UpdateGeometry();
+							if (luaUI != nullptr)
+								luaUI->AuxViewResize(aw->id, aw->sizeX, aw->uiHeight);
+						} break;
+						case SDL_WINDOWEVENT_FOCUS_GAINED: {
+							KeyInput::Update(keyBindings.GetFakeMetaKey());
+						} break;
+						case SDL_WINDOWEVENT_FOCUS_LOST: {
+						} break;
+						case SDL_WINDOWEVENT_CLOSE: {
+							globalRendering->ShowAuxWindow(aw->id, false);
+						} break;
+						default:
+							break;
+					}
+					return true;
+				}
+			}
 			switch (event.window.event) {
 				case SDL_WINDOWEVENT_MOVED: {
 					LOG("[SpringApp::%s][SDL_WINDOWEVENT_MOVED][1] di=%d, ssx=%d, ssy=%d, wsx=%d, wsy=%d, wpx=%d, wpy=%d"
@@ -1204,6 +1235,14 @@ bool SpringApp::MainEventHandler(const SDL_Event& event)
 				case SDL_WINDOWEVENT_FOCUS_LOST: {
 					Watchdog::ClearTimer(WDT_MAIN, true);
 
+					// When moving focus between our own main and auxiliary windows, preserve modifier keys (e.g. Shift for build queueing)!
+					if (globalRendering != nullptr && globalRendering->HasActiveAuxWindow() &&
+					    (globalRendering->IsAnyAuxMouseInside() ||
+					     globalRendering->IsAuxSDLWindow(SDL_GetKeyboardFocus()) ||
+					     globalRendering->IsAuxSDLWindow(SDL_GetMouseFocus()))) {
+						break;
+					}
+
 					// SDL has some bug and does not update modstate on alt+tab/minimize etc.
 					//FIXME check if still happens with SDL2 (2013)
 					SDL_SetModState((SDL_Keymod)(SDL_GetModState() & (KMOD_NUM | KMOD_CAPS | KMOD_MODE)));
@@ -1213,6 +1252,7 @@ bool SpringApp::MainEventHandler(const SDL_Event& event)
 					LuaDebugExtra::ClearEmulatedInput();
 
 					// release all keyboard keys
+					secKeyHeld.fill(false);
 					KeyInput::ReleaseAllKeys();
 
 					if (mouse != nullptr) {
@@ -1275,6 +1315,16 @@ bool SpringApp::MainEventHandler(const SDL_Event& event)
 		case SDL_KEYDOWN: {
 			KeyInput::Update(keyBindings.GetFakeMetaKey());
 
+			// Suppress synthetic SDL_KEYDOWN emitted by Wayland wl_keyboard.enter when
+			// focus transfers between our own main and secondary windows for a key that
+			// was already held down (prevents duplicate KeyPress events in LuaUI).
+			const SDL_Scancode sc = event.key.keysym.scancode;
+			if (globalRendering != nullptr && globalRendering->HasActiveAuxWindow() && sc < SDL_NUM_SCANCODES) {
+				if (secKeyHeld[sc] && !event.key.repeat)
+					break;
+				secKeyHeld[sc] = true;
+			}
+
 			if (activeController != nullptr) {
 				int keyCode = CKeyCodes::GetNormalizedSymbol(event.key.keysym.sym);
 				int scanCode = CScanCodes::GetNormalizedSymbol(event.key.keysym.scancode);
@@ -1289,6 +1339,18 @@ bool SpringApp::MainEventHandler(const SDL_Event& event)
 		} break;
 		case SDL_KEYUP: {
 			KeyInput::Update(keyBindings.GetFakeMetaKey());
+
+			// Suppress synthetic SDL_KEYUP emitted by Wayland wl_keyboard.leave when
+			// focus immediately transfers between our own main and secondary windows
+			// while the key is still physically held (kbState[sc] is already 1 again
+			// from wl_keyboard.enter on the other window).
+			const SDL_Scancode sc = event.key.keysym.scancode;
+			if (globalRendering != nullptr && globalRendering->HasActiveAuxWindow() && sc < SDL_NUM_SCANCODES) {
+				const uint8_t* kb = SDL_GetKeyboardState(nullptr);
+				if (kb != nullptr && kb[sc] != 0)
+					break;
+				secKeyHeld[sc] = false;
+			}
 
 			if (activeController != nullptr) {
 				gameTextInput.ignoreNextChar = false;

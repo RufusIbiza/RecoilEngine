@@ -486,7 +486,16 @@ void CMiniMap::UpdateGeometry()
 {
 	RECOIL_DETAILED_TRACY_ZONE;
 	// keep the same distance to the top
-	if (globalRendering->dualScreenMode) {
+	if (globalRendering->secondaryWindowEnabled && globalRendering->sdlWindow2 != nullptr) {
+		SetAspectRatioGeometry(
+			globalRendering->win2SizeX,
+			globalRendering->win2MinimapSizeY,
+			0,
+			globalRendering->win2MinimapPosY,
+			MINIMAP_POSITION_CENTER
+		);
+	}
+	else if (globalRendering->dualScreenMode) {
 		if (aspectRatio) {
 			const MINIMAP_POSITION position = globalRendering->viewPosX > globalRendering->dualViewPosX ? MINIMAP_POSITION_RIGHT : MINIMAP_POSITION_LEFT;
 			SetAspectRatioGeometry(globalRendering->dualViewSizeX, globalRendering->dualViewSizeY, globalRendering->dualViewPosX, globalRendering->dualViewPosY, position);
@@ -547,7 +556,9 @@ void CMiniMap::UpdateGeometry()
 	// in mouse coordinates
 	mapBox.xmin = curPos.x;
 	mapBox.xmax = mapBox.xmin + curDim.x - 1;
-	if (globalRendering->dualScreenMode) {
+	if (globalRendering->secondaryWindowEnabled && globalRendering->sdlWindow2 != nullptr) {
+		mapBox.ymin = globalRendering->win2SizeY - (curPos.y + curDim.y);
+	} else if (globalRendering->dualScreenMode) {
 		mapBox.ymin = globalRendering->winSizeY - (curPos.y + curDim.y) + std::max(globalRendering->viewWindowOffsetY, globalRendering->dualWindowOffsetY);
 	} else { // below should be equal to above regardless of dual screen, but we want to be safe
 		mapBox.ymin = globalRendering->viewSizeY - (curPos.y + curDim.y);
@@ -665,7 +676,9 @@ void CMiniMap::SelectUnits(int x, int y)
 void CMiniMap::MouseWheel(bool up, float delta)
 {
 	RECOIL_DETAILED_TRACY_ZONE;
-	float3 mapPos = GetMapPosition(mouse->lastx, mouse->lasty);
+	float3 mapPos = (globalRendering->secondaryWindowEnabled && globalRendering->sdlWindow2 != nullptr)
+		? GetMapPosition(globalRendering->secMouseX, globalRendering->secMouseY)
+		: GetMapPosition(mouse->lastx, mouse->lasty);
 	mapPos.y = CGround::GetHeightAboveWater(mapPos.x, mapPos.z, false);
 
 	// If cursor position in minimap refers to a point outside camera view just move to it
@@ -684,6 +697,9 @@ bool CMiniMap::MousePress(int x, int y, int button)
 {
 	RECOIL_DETAILED_TRACY_ZONE;
 	if (!mouseEvents)
+		return false;
+
+	if (globalRendering->IsSecondaryWindowActive() && !globalRendering->renderingSecondaryWindow)
 		return false;
 
 	if (minimized) {
@@ -881,7 +897,11 @@ float3 CMiniMap::GetMapPosition(int x, int y) const
 	//   (x =     0, y = dim.y) maps to world-coors (   0, h, mapZ)
 
 	// translate mouse coords orientation and origin to map coords
-	y = y - globalRendering->viewPosY + curDim.y - globalRendering->viewSizeY;
+	if (globalRendering->secondaryWindowEnabled && globalRendering->sdlWindow2 != nullptr) {
+		y = y + curDim.y - globalRendering->win2SizeY;
+	} else {
+		y = y - globalRendering->viewPosY + curDim.y - globalRendering->viewSizeY;
+	}
 
 	float sx = std::clamp(float(x - tmpPos.x) / curDim.x, 0.0f, 1.0f);
 	float sz = std::clamp(float(y + tmpPos.y) / curDim.y, 0.0f, 1.0f);
@@ -957,6 +977,8 @@ void CMiniMap::ProxyMouseRelease(int x, int y, int button)
 bool CMiniMap::IsInside(int x, int y)
 {
 	RECOIL_DETAILED_TRACY_ZONE;
+	if (globalRendering->IsSecondaryWindowActive() && !globalRendering->renderingSecondaryWindow)
+		return false;
 	return !minimized && mapBox.Inside(x, y);
 }
 
@@ -964,6 +986,8 @@ bool CMiniMap::IsInside(int x, int y)
 bool CMiniMap::IsAbove(int x, int y)
 {
 	RECOIL_DETAILED_TRACY_ZONE;
+	if (globalRendering->IsSecondaryWindowActive() && !globalRendering->renderingSecondaryWindow)
+		return false;
 	if (minimized)
 		return ((x < buttonSize) && (y < buttonSize));
 
@@ -1080,6 +1104,9 @@ void CMiniMap::ApplyConstraintsMatrix() const
 void CMiniMap::Update()
 {
 	RECOIL_DETAILED_TRACY_ZONE;
+	if (globalRendering->secondaryWindowEnabled && globalRendering->sdlWindow2 != nullptr) {
+		minimized = false;
+	}
 	// need this because UpdateTextureCache sets curPos={0,0}
 	// (while calling DrawForReal, which can reach GetMapPos)
 	tmpPos = curPos;
@@ -1224,10 +1251,42 @@ void CMiniMap::UpdateTextureCache()
 
 /******************************************************************************/
 
+void CMiniMap::DrawForSecondaryWindow()
+{
+	RECOIL_DETAILED_TRACY_ZONE;
+	if (curDim.x <= 0 || curDim.y <= 0)
+		return;
+
+	minimized = false;
+
+	static bool loggedOnce = false;
+	if (!loggedOnce) {
+		loggedOnce = true;
+		LOG("[MiniMap::DrawForSecondaryWindow] curPos=(%d,%d) curDim=(%d,%d) renderToTexture=%d minimapTex=%u",
+			curPos.x, curPos.y, curDim.x, curDim.y, renderToTexture, minimapTex);
+	}
+
+	glMatrixMode(GL_PROJECTION);
+	glPushMatrix();
+	glLoadIdentity();
+	gluOrtho2D(0.0, 1.0, 0.0, 1.0);
+	glMatrixMode(GL_MODELVIEW);
+	glPushMatrix();
+	glLoadIdentity();
+
+	glViewport(curPos.x, curPos.y, curDim.x, curDim.y);
+	DrawForReal(false, false, false);
+
+	glMatrixMode(GL_PROJECTION);
+	glPopMatrix();
+	glMatrixMode(GL_MODELVIEW);
+	glPopMatrix();
+}
+
 void CMiniMap::Draw()
 {
 	ZoneScopedN("MiniMap::Draw");
-	if (slaveDrawMode)
+	if (slaveDrawMode || globalRendering->IsSecondaryWindowActive())
 		return;
 
 	// Draw Border

@@ -21,8 +21,12 @@
 
 #include "MouseInput.h"
 #include "InputHandler.h"
+#include "KeyInput.h"
 
+#include "Game/UI/KeyBindings.h"
 #include "Game/UI/MouseHandler.h"
+#include "Game/UI/MiniMap.h"
+#include "Lua/LuaUI.h"
 #include "Rendering/GlobalRendering.h"
 #include "System/MainDefines.h"
 #include "System/SafeUtil.h"
@@ -64,8 +68,120 @@ IMouseInput::~IMouseInput()
 
 bool IMouseInput::HandleSDLMouseEvent(const SDL_Event& event)
 {
+	// Route auxiliary window mouse events to minimap (if enabled) and auxiliary LuaUI
+	if (globalRendering != nullptr && !globalRendering->auxWindows.empty()) {
+		uint32_t evWinId = 0;
+		switch (event.type) {
+			case SDL_MOUSEMOTION:     evWinId = event.motion.windowID; break;
+			case SDL_MOUSEBUTTONDOWN:
+			case SDL_MOUSEBUTTONUP:   evWinId = event.button.windowID; break;
+			case SDL_MOUSEWHEEL:      evWinId = event.wheel.windowID;  break;
+			case SDL_WINDOWEVENT:     evWinId = event.window.windowID; break;
+			default: break;
+		}
+		if (CGlobalRendering::AuxWindow* aw = globalRendering->FindAuxWindowBySDLId(evWinId)) {
+			switch (event.type) {
+				case SDL_MOUSEMOTION: {
+					const int prevX = aw->mouseX;
+					const int prevY = aw->mouseY;
+					aw->mouseX = event.motion.x;
+					aw->mouseY = event.motion.y;
+					aw->mouseInside = true;
+					globalRendering->SyncPrimaryAuxLegacyFields();
+					const int dx = event.motion.x - prevX;
+					const int dy = event.motion.y - prevY;
+					if (aw->minimapOwned && aw->drawMinimap && minimap != nullptr) {
+						globalRendering->renderingSecondaryWindow = true;
+						globalRendering->activeAuxWindowId = aw->id;
+						minimap->MouseMove(event.motion.x, event.motion.y, dx, dy, aw->activeButton);
+						globalRendering->activeAuxWindowId = 0;
+						globalRendering->renderingSecondaryWindow = false;
+					} else if (luaUI != nullptr) {
+						const int luaY = aw->sizeY - 1 - event.motion.y;
+						luaUI->AuxMouseMove(aw->id, event.motion.x, luaY, dx, -dy, aw->activeButton);
+					}
+				} break;
+				case SDL_MOUSEBUTTONDOWN: {
+					KeyInput::Update(keyBindings.GetFakeMetaKey());
+					aw->mouseX = event.button.x;
+					aw->mouseY = event.button.y;
+					aw->mouseInside = true;
+					const int btn = event.button.button;
+					if (btn >= 0 && btn < static_cast<int>(aw->mouseButtons.size()))
+						aw->mouseButtons[btn] = true;
+					aw->activeButton = btn;
+					globalRendering->SyncPrimaryAuxLegacyFields();
+					if (aw->drawMinimap && event.button.y < aw->minimapSizeY && minimap != nullptr) {
+						globalRendering->renderingSecondaryWindow = true;
+						globalRendering->activeAuxWindowId = aw->id;
+						aw->minimapOwned = minimap->MousePress(event.button.x, event.button.y, btn);
+						globalRendering->activeAuxWindowId = 0;
+						globalRendering->renderingSecondaryWindow = false;
+					} else {
+						aw->minimapOwned = false;
+						if (luaUI != nullptr) {
+							const int luaY = aw->sizeY - 1 - event.button.y;
+							luaUI->AuxMousePress(aw->id, event.button.x, luaY, btn);
+						}
+					}
+				} break;
+				case SDL_MOUSEBUTTONUP: {
+					KeyInput::Update(keyBindings.GetFakeMetaKey());
+					aw->mouseX = event.button.x;
+					aw->mouseY = event.button.y;
+					const int btn = event.button.button;
+					if (btn >= 0 && btn < static_cast<int>(aw->mouseButtons.size()))
+						aw->mouseButtons[btn] = false;
+					globalRendering->SyncPrimaryAuxLegacyFields();
+					if (aw->minimapOwned && aw->drawMinimap && minimap != nullptr) {
+						globalRendering->renderingSecondaryWindow = true;
+						globalRendering->activeAuxWindowId = aw->id;
+						minimap->MouseRelease(event.button.x, event.button.y, btn);
+						globalRendering->activeAuxWindowId = 0;
+						globalRendering->renderingSecondaryWindow = false;
+						aw->minimapOwned = false;
+					} else if (luaUI != nullptr) {
+						const int luaY = aw->sizeY - 1 - event.button.y;
+						luaUI->AuxMouseRelease(aw->id, event.button.x, luaY, btn);
+					}
+					aw->activeButton = 0;
+				} break;
+				case SDL_MOUSEWHEEL: {
+					const bool up = event.wheel.y > 0;
+					const float val = static_cast<float>(event.wheel.y);
+					if (aw->drawMinimap && aw->mouseY < aw->minimapSizeY && minimap != nullptr) {
+						globalRendering->renderingSecondaryWindow = true;
+						globalRendering->activeAuxWindowId = aw->id;
+						minimap->MouseWheel(up, val);
+						globalRendering->activeAuxWindowId = 0;
+						globalRendering->renderingSecondaryWindow = false;
+					} else if (luaUI != nullptr) {
+						luaUI->AuxMouseWheel(aw->id, up, val);
+					}
+				} break;
+				case SDL_WINDOWEVENT: {
+					if (event.window.event == SDL_WINDOWEVENT_ENTER) {
+						aw->mouseInside = true;
+						globalRendering->SyncPrimaryAuxLegacyFields();
+					} else if (event.window.event == SDL_WINDOWEVENT_LEAVE) {
+						aw->mouseInside = false;
+						aw->mouseX = -10000;
+						aw->mouseY = -10000;
+						globalRendering->SyncPrimaryAuxLegacyFields();
+					}
+				} break;
+				default:
+					break;
+			}
+			return true;
+		}
+	}
+
 	switch (event.type) {
 		case SDL_MOUSEMOTION: {
+			if (globalRendering != nullptr && globalRendering->IsAnyAuxMouseInside()) {
+				globalRendering->ClearAllAuxMouseHover();
+			}
 			mousepos = int2(event.motion.x, event.motion.y);
 
 			if (mouse != nullptr)
@@ -73,6 +189,8 @@ bool IMouseInput::HandleSDLMouseEvent(const SDL_Event& event)
 
 		} break;
 		case SDL_MOUSEBUTTONDOWN: {
+			if (globalRendering != nullptr && globalRendering->HasActiveAuxWindow())
+				KeyInput::Update(keyBindings.GetFakeMetaKey());
 			mousepos = int2(event.button.x, event.button.y);
 
 			// suppress if the button is already held via input emulation
@@ -81,6 +199,8 @@ bool IMouseInput::HandleSDLMouseEvent(const SDL_Event& event)
 
 		} break;
 		case SDL_MOUSEBUTTONUP: {
+			if (globalRendering != nullptr && globalRendering->HasActiveAuxWindow())
+				KeyInput::Update(keyBindings.GetFakeMetaKey());
 			mousepos = int2(event.button.x, event.button.y);
 
 			if (mouse != nullptr && !mouse->IsButtonEmulated(event.button.button))
@@ -95,6 +215,9 @@ bool IMouseInput::HandleSDLMouseEvent(const SDL_Event& event)
 		case SDL_WINDOWEVENT: {
 			switch (event.window.event) {
 				case SDL_WINDOWEVENT_ENTER: {
+					if (globalRendering != nullptr && !globalRendering->auxWindows.empty()) {
+						globalRendering->ClearAllAuxMouseHover();
+					}
 					if (mouse != nullptr)
 						mouse->WindowEnter();
 				} break;

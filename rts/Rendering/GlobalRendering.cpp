@@ -66,6 +66,14 @@ CONFIG(int, AtiHacks).defaultValue(-1).headlessValue(0).minimumValue(-1).maximum
 CONFIG(bool, CompressTextures).defaultValue(false).safemodeValue(true).description("Runtime compress most textures to save VideoRAM.");
 CONFIG(bool, DualScreenMode).defaultValue(false).description("Sets whether to split the screen in half, with one half for minimap and one for main screen. Right side is for minimap unless DualScreenMiniMapOnLeft is set.");
 CONFIG(bool, DualScreenMiniMapOnLeft).defaultValue(false).description("When set, will make the left half of the screen the minimap when DualScreenMode is set.");
+CONFIG(bool, SecondaryWindow).defaultValue(false).description("Open a second SDL window on the secondary monitor for minimap (top half) and secondary LuaUI panels (bottom half).");
+CONFIG(std::string, SecondaryWindowTitle).defaultValue("Recoil - Secondary Display").description("Window title for the primary auxiliary display window.");
+CONFIG(int, SecondaryWindowDisplay).defaultValue(-1).description("SDL display index for SecondaryWindow (-1 = auto-pick non-main display).");
+CONFIG(bool, SecondaryWindowBorderless).defaultValue(true).description("Use borderless window for SecondaryWindow.");
+CONFIG(int, SecondaryWindowXResolution).defaultValue(0).description("Width of SecondaryWindow in pixels (0 = native display width).");
+CONFIG(int, SecondaryWindowYResolution).defaultValue(0).description("Height of SecondaryWindow in pixels (0 = native display height).");
+CONFIG(bool, SecondaryWindowSwap).defaultValue(false).description("Swap which monitor hosts the main game window vs the secondary tactical window.");
+CONFIG(float, SecondaryWindowMinimapRatio).defaultValue(0.5f).minimumValue(0.2f).maximumValue(0.8f).description("Fraction of SecondaryWindow height allocated to the top minimap.");
 CONFIG(bool, TeamNanoSpray).defaultValue(true).headlessValue(false);
 
 CONFIG(int, MinimizeOnFocusLoss).defaultValue(0).minimumValue(0).maximumValue(1).description("When set to 1 minimize Window if it loses key focus when in fullscreen mode.");
@@ -415,6 +423,23 @@ SDL_Window* CGlobalRendering::CreateSDLWindow(const char* title) const
 	int winPosY_ = configHandler->GetInt("WindowPosY");
 	int2 newRes = GetCfgWinRes();
 
+	// Under Wayland with SecondaryWindow enabled, always place the main window fullscreen-desktop on the landscape display
+	const char* videoDriver_ = SDL_GetCurrentVideoDriver();
+	if (configHandler->GetBool("SecondaryWindow") && videoDriver_ != nullptr && std::strcmp(videoDriver_, "wayland") == 0) {
+		fullScreen_ = true;
+		borderless_ = true;
+		const int nDisp = SDL_GetNumVideoDisplays();
+		for (int d = 0; d < nDisp; ++d) {
+			SDL_Rect b = {};
+			if (SDL_GetDisplayBounds(d, &b) == 0 && b.w >= b.h) {
+				winPosX_ = SDL_WINDOWPOS_CENTERED_DISPLAY(d);
+				winPosY_ = SDL_WINDOWPOS_CENTERED_DISPLAY(d);
+				newRes = {b.w, b.h};
+				break;
+			}
+		}
+	}
+
 	// note:
 	//   passing the minimized-flag is useless (state is not saved if minimized)
 	//   and has no effect anyway, setting a minimum size for a window overrides
@@ -605,7 +630,597 @@ bool CGlobalRendering::CreateWindowAndContext(const char* title)
 
 	MakeCurrentContext(false);
 	SDL_DisableScreenSaver();
+
+	sdlWindowId = SDL_GetWindowID(sdlWindow);
+	secondaryWindowEnabled = configHandler->GetBool("SecondaryWindow");
+	if (secondaryWindowEnabled) {
+		// Mutual exclusion: SecondaryWindow supersedes DualScreenMode
+		dualScreenMode = false;
+		SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");
+	}
+	secondaryWindowMinimapRatio = std::clamp(configHandler->GetFloat("SecondaryWindowMinimapRatio"), 0.2f, 0.8f);
+	if (secondaryWindowEnabled && numDisplays > 1) {
+		const std::string title2 = configHandler->GetString("SecondaryWindowTitle");
+		CreateSecondaryWindow(title2.c_str());
+	}
 	return true;
+}
+
+void CGlobalRendering::SyncPrimaryAuxLegacyFields()
+{
+	const AuxWindow* primary = GetPrimaryAuxWindow();
+	if (primary == nullptr) {
+		sdlWindow2 = nullptr;
+		sdlWindow2Id = 0;
+		secondaryWindowVisible = false;
+		secondaryWindowSettleFrames = 0;
+		win2SizeX = 0;
+		win2SizeY = 0;
+		win2UiHeight = 0;
+		win2MinimapPosY = 0;
+		win2MinimapSizeY = 0;
+		secMouseX = -10000;
+		secMouseY = -10000;
+		secMouseInside = false;
+		secMouseButtons.fill(false);
+		return;
+	}
+	sdlWindow2 = primary->sdlWindow;
+	sdlWindow2Id = primary->sdlWindowId;
+	secondaryWindowVisible = primary->visible;
+	secondaryWindowSettleFrames = primary->settleFrames;
+	win2SizeX = primary->sizeX;
+	win2SizeY = primary->sizeY;
+	win2UiHeight = primary->uiHeight;
+	win2MinimapPosY = primary->minimapPosY;
+	win2MinimapSizeY = primary->minimapSizeY;
+	secMouseX = primary->mouseX;
+	secMouseY = primary->mouseY;
+	secMouseInside = primary->mouseInside;
+	secMouseButtons = primary->mouseButtons;
+}
+
+int CGlobalRendering::CreateAuxWindow(const char* title, int displayIndex, int w, int h, bool borderless2, bool drawMinimap, float minimapRatio)
+{
+	SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");
+
+	const int mainDisplay = GetCurrentDisplayIndex();
+	int targetDisplay = displayIndex;
+	if (targetDisplay < 0 || targetDisplay >= numDisplays) {
+		// Pick the first display not used by main window (and ideally not already used by another aux window)
+		targetDisplay = -1;
+		for (int i = 0; i < numDisplays; ++i) {
+			if (i == mainDisplay)
+				continue;
+			bool used = false;
+			for (const auto& aw : auxWindows) {
+				if (aw.displayIndex == i) {
+					used = true;
+					break;
+				}
+			}
+			if (!used) {
+				targetDisplay = i;
+				break;
+			}
+		}
+		if (targetDisplay < 0) {
+			for (int i = 0; i < numDisplays; ++i) {
+				if (i != mainDisplay) {
+					targetDisplay = i;
+					break;
+				}
+			}
+		}
+		if (targetDisplay < 0)
+			targetDisplay = mainDisplay;
+	}
+
+	SDL_Rect bounds = {0, 0, 1280, 720};
+	if (targetDisplay >= 0 && targetDisplay < numDisplays)
+		SDL_GetDisplayBounds(targetDisplay, &bounds);
+
+	const int winW = (!borderless2 && w >= 320) ? w : ((w >= 320 && !borderless2) ? w : bounds.w);
+	const int winH = (!borderless2 && h >= 240) ? h : ((h >= 240 && !borderless2) ? h : bounds.h);
+	const char* videoDriver = SDL_GetCurrentVideoDriver();
+	const bool isWayland = (videoDriver != nullptr && std::strcmp(videoDriver, "wayland") == 0);
+	uint32_t flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN;
+	if (borderless2)
+		flags |= isWayland ? SDL_WINDOW_FULLSCREEN_DESKTOP : SDL_WINDOW_BORDERLESS;
+
+	const int wx = isWayland ? SDL_WINDOWPOS_CENTERED_DISPLAY(targetDisplay) : bounds.x;
+	const int wy = isWayland ? SDL_WINDOWPOS_CENTERED_DISPLAY(targetDisplay) : bounds.y;
+	SDL_Window* newWin = SDL_CreateWindow((title && title[0]) ? title : "Recoil - Auxiliary Display", wx, wy, winW, winH, flags);
+	if (newWin == nullptr) {
+		LOG_L(L_WARNING, "[GR::%s] Failed to create auxiliary SDL window: %s", __func__, SDL_GetError());
+		return 0;
+	}
+
+	AuxWindow aw;
+	aw.id = nextAuxWindowId++;
+	aw.sdlWindow = newWin;
+	aw.sdlWindowId = SDL_GetWindowID(newWin);
+	aw.displayIndex = targetDisplay;
+	aw.visible = false;
+	aw.borderless = borderless2;
+	aw.drawMinimap = drawMinimap;
+	aw.minimapRatio = drawMinimap ? std::clamp(minimapRatio, 0.2f, 0.8f) : 0.0f;
+	UpdateAuxWindowGeometry(aw);
+	auxWindows.push_back(aw);
+	SyncPrimaryAuxLegacyFields();
+
+	MakeCurrentMainWindow();
+	LOG("[GR::%s] Created aux window id=%d (sdlId=%u) on display %d size=(%d,%d) drawMinimap=%d minimapH=%d uiH=%d",
+		__func__, aw.id, aw.sdlWindowId, targetDisplay, aw.sizeX, aw.sizeY, (int)aw.drawMinimap, aw.minimapSizeY, aw.uiHeight);
+	return aw.id;
+}
+
+bool CGlobalRendering::DestroyAuxWindow(int auxId)
+{
+	for (auto it = auxWindows.begin(); it != auxWindows.end(); ++it) {
+		if (it->id == auxId) {
+			MakeCurrentMainWindow();
+			if (it->sdlWindow != nullptr)
+				SDL_DestroyWindow(it->sdlWindow);
+			auxWindows.erase(it);
+			SyncPrimaryAuxLegacyFields();
+			return true;
+		}
+	}
+	return false;
+}
+
+void CGlobalRendering::DestroyAllAuxWindows()
+{
+	if (auxWindows.empty())
+		return;
+	MakeCurrentMainWindow();
+	for (auto& aw : auxWindows) {
+		if (aw.sdlWindow != nullptr)
+			SDL_DestroyWindow(aw.sdlWindow);
+	}
+	auxWindows.clear();
+	SyncPrimaryAuxLegacyFields();
+}
+
+bool CGlobalRendering::ShowAuxWindow(int auxId, bool show)
+{
+	AuxWindow* aw = GetAuxWindow(auxId);
+	if (aw == nullptr || aw->sdlWindow == nullptr)
+		return false;
+
+	if (show && !aw->visible) {
+		SDL_ShowWindow(aw->sdlWindow);
+		aw->visible = true;
+		aw->settleFrames = 3;
+		UpdateAuxWindowGeometry(*aw);
+		if (sdlWindow != nullptr)
+			SDL_RaiseWindow(sdlWindow);
+	} else if (!show && aw->visible) {
+		SDL_HideWindow(aw->sdlWindow);
+		aw->visible = false;
+		aw->settleFrames = 0;
+	}
+	SyncPrimaryAuxLegacyFields();
+	return true;
+}
+
+void CGlobalRendering::UpdateAuxWindowGeometry(AuxWindow& win)
+{
+	if (win.sdlWindow == nullptr)
+		return;
+
+	SDL_GetWindowSize(win.sdlWindow, &win.sizeX, &win.sizeY);
+	if (win.sizeX < 1) win.sizeX = 1;
+	if (win.sizeY < 1) win.sizeY = 1;
+
+	const int idx = SDL_GetWindowDisplayIndex(win.sdlWindow);
+	if (idx >= 0)
+		win.displayIndex = idx;
+
+	if (win.drawMinimap && win.minimapRatio > 0.0f) {
+		win.minimapSizeY = std::max(1, int(win.sizeY * win.minimapRatio));
+		win.uiHeight = std::max(1, win.sizeY - win.minimapSizeY);
+		win.minimapPosY = win.uiHeight;
+	} else {
+		win.minimapSizeY = 0;
+		win.minimapPosY = win.sizeY;
+		win.uiHeight = win.sizeY;
+	}
+}
+
+void CGlobalRendering::SetAuxWindowResolution(int auxId, int w, int h, bool borderless2)
+{
+	AuxWindow* aw = GetAuxWindow(auxId);
+	if (aw == nullptr || aw->sdlWindow == nullptr)
+		return;
+
+	aw->borderless = borderless2;
+	const char* videoDriver = SDL_GetCurrentVideoDriver();
+	const bool isWayland = (videoDriver != nullptr && std::strcmp(videoDriver, "wayland") == 0);
+	const int secDisplay = (aw->displayIndex >= 0 && aw->displayIndex < numDisplays) ? aw->displayIndex : GetSecondaryDisplayIndex();
+	SDL_Rect bounds = {0, 0, w, h};
+	if (secDisplay >= 0 && secDisplay < numDisplays)
+		SDL_GetDisplayBounds(secDisplay, &bounds);
+
+	if (borderless2) {
+		if (isWayland) {
+			SDL_SetWindowFullscreen(aw->sdlWindow, SDL_WINDOW_FULLSCREEN_DESKTOP);
+		} else {
+			SDL_SetWindowFullscreen(aw->sdlWindow, 0);
+			SDL_SetWindowBordered(aw->sdlWindow, SDL_FALSE);
+			SDL_SetWindowPosition(aw->sdlWindow, bounds.x, bounds.y);
+			SDL_SetWindowSize(aw->sdlWindow, (w > 0) ? w : bounds.w, (h > 0) ? h : bounds.h);
+		}
+	} else {
+		SDL_SetWindowFullscreen(aw->sdlWindow, 0);
+		SDL_SetWindowBordered(aw->sdlWindow, SDL_TRUE);
+		const int targetW = (w >= 320) ? w : bounds.w;
+		const int targetH = (h >= 240) ? h : bounds.h;
+		SDL_SetWindowSize(aw->sdlWindow, targetW, targetH);
+		if (!isWayland)
+			SDL_SetWindowPosition(aw->sdlWindow, bounds.x + std::max(0, (bounds.w - targetW) / 2), bounds.y + std::max(0, (bounds.h - targetH) / 2));
+	}
+	UpdateAuxWindowGeometry(*aw);
+	SyncPrimaryAuxLegacyFields();
+}
+
+CGlobalRendering::AuxWindow* CGlobalRendering::GetAuxWindow(int auxId)
+{
+	for (auto& aw : auxWindows) {
+		if (aw.id == auxId)
+			return &aw;
+	}
+	return nullptr;
+}
+
+const CGlobalRendering::AuxWindow* CGlobalRendering::GetAuxWindow(int auxId) const
+{
+	for (const auto& aw : auxWindows) {
+		if (aw.id == auxId)
+			return &aw;
+	}
+	return nullptr;
+}
+
+CGlobalRendering::AuxWindow* CGlobalRendering::FindAuxWindowBySDLId(uint32_t sdlWinId)
+{
+	if (sdlWinId == 0)
+		return nullptr;
+	for (auto& aw : auxWindows) {
+		if (aw.sdlWindowId == sdlWinId)
+			return &aw;
+	}
+	return nullptr;
+}
+
+bool CGlobalRendering::MakeCurrentAuxWindow(const AuxWindow& win) const
+{
+	if (win.sdlWindow == nullptr || glContext == nullptr)
+		return false;
+	glFlush();
+	if (SDL_GL_MakeCurrent(win.sdlWindow, glContext) != 0) {
+		LOG_L(L_ERROR, "[GR::%s] SDL_GL_MakeCurrent(aux id=%d) failed: %s", __func__, win.id, SDL_GetError());
+		SDL_GL_MakeCurrent(sdlWindow, glContext);
+		return false;
+	}
+	return true;
+}
+
+void CGlobalRendering::SwapAuxWindowBuffers(const AuxWindow& win) const
+{
+	if (win.sdlWindow != nullptr && win.visible)
+		SDL_GL_SwapWindow(win.sdlWindow);
+}
+
+bool CGlobalRendering::HasActiveAuxWindow() const
+{
+	for (const auto& aw : auxWindows) {
+		if (aw.sdlWindow != nullptr && aw.visible)
+			return true;
+	}
+	return false;
+}
+
+bool CGlobalRendering::IsAnyAuxMouseInside() const
+{
+	for (const auto& aw : auxWindows) {
+		if (aw.mouseInside)
+			return true;
+	}
+	return false;
+}
+
+bool CGlobalRendering::IsAuxSDLWindow(SDL_Window* win) const
+{
+	if (win == nullptr)
+		return false;
+	for (const auto& aw : auxWindows) {
+		if (aw.sdlWindow == win)
+			return true;
+	}
+	return false;
+}
+
+void CGlobalRendering::ClearAllAuxMouseHover()
+{
+	for (auto& aw : auxWindows) {
+		aw.mouseInside = false;
+		aw.mouseX = -10000;
+		aw.mouseY = -10000;
+	}
+	SyncPrimaryAuxLegacyFields();
+}
+
+
+bool CGlobalRendering::CreateSecondaryWindow(const char* title)
+{
+	if (!auxWindows.empty())
+		return true;
+
+	const int targetDisplay = configHandler->GetInt("SecondaryWindowDisplay");
+	const bool borderless2 = configHandler->GetBool("SecondaryWindowBorderless");
+	const int reqW = configHandler->GetInt("SecondaryWindowXResolution");
+	const int reqH = configHandler->GetInt("SecondaryWindowYResolution");
+	const int id = CreateAuxWindow(title, targetDisplay, reqW, reqH, borderless2, true, secondaryWindowMinimapRatio);
+	return id > 0;
+}
+
+void CGlobalRendering::DestroySecondaryWindow()
+{
+	DestroyAllAuxWindows();
+}
+
+void CGlobalRendering::ShowSecondaryWindow(bool show)
+{
+	if (!secondaryWindowEnabled)
+		return;
+
+	if (show && auxWindows.empty() && numDisplays > 1) {
+		const std::string title2 = configHandler->GetString("SecondaryWindowTitle");
+		CreateSecondaryWindow(title2.c_str());
+	}
+
+	if (AuxWindow* primary = GetPrimaryAuxWindow())
+		ShowAuxWindow(primary->id, show);
+}
+
+void CGlobalRendering::UpdateSecondaryWindowGeometry()
+{
+	if (AuxWindow* primary = GetPrimaryAuxWindow()) {
+		UpdateAuxWindowGeometry(*primary);
+		SyncPrimaryAuxLegacyFields();
+	}
+}
+
+int CGlobalRendering::GetSecondaryDisplayIndex() const
+{
+	if (sdlWindow2 != nullptr) {
+		const int idx = SDL_GetWindowDisplayIndex(sdlWindow2);
+		if (idx >= 0)
+			return idx;
+	}
+	int targetDisplay = configHandler->GetInt("SecondaryWindowDisplay");
+	const int mainDisplay = GetCurrentDisplayIndex();
+	if (targetDisplay >= 0 && targetDisplay < numDisplays && targetDisplay != mainDisplay)
+		return targetDisplay;
+	for (int i = 0; i < numDisplays; ++i) {
+		if (i != mainDisplay)
+			return i;
+	}
+	return 0;
+}
+
+void CGlobalRendering::SetSecondaryWindowEnabled(bool enabled)
+{
+	configHandler->Set("SecondaryWindow", enabled ? 1 : 0);
+	secondaryWindowEnabled = enabled;
+	if (enabled) {
+		// Mutual exclusion with DualScreenMode
+		dualScreenMode = false;
+		configHandler->Set("DualScreenMode", 0);
+		if (numDisplays > 1) {
+			ShowSecondaryWindow(true);
+		}
+	} else {
+		if (AuxWindow* primary = GetPrimaryAuxWindow()) {
+			ShowAuxWindow(primary->id, false);
+		}
+	}
+}
+
+void CGlobalRendering::SetSecondaryWindowResolution(int w, int h, bool borderless2)
+{
+	configHandler->Set("SecondaryWindowXResolution", w);
+	configHandler->Set("SecondaryWindowYResolution", h);
+	configHandler->Set("SecondaryWindowBorderless", borderless2 ? 1 : 0);
+
+	if (AuxWindow* primary = GetPrimaryAuxWindow())
+		SetAuxWindowResolution(primary->id, w, h, borderless2);
+}
+
+void CGlobalRendering::SwapSecondaryWindowDisplays()
+{
+	if (numDisplays < 2 || sdlWindow == nullptr)
+		return;
+
+	const bool swapped = !configHandler->GetBool("SecondaryWindowSwap");
+	configHandler->Set("SecondaryWindowSwap", swapped ? 1 : 0);
+
+	const int curMain = GetCurrentDisplayIndex();
+	const int curSec = GetSecondaryDisplayIndex();
+	if (curMain == curSec)
+		return;
+
+	// New display assignments: main moves to curSec, secondary moves to curMain
+	configHandler->Set("SecondaryWindowDisplay", curMain);
+
+	SDL_Rect newMainBounds = {0, 0, 1280, 720};
+	SDL_Rect newSecBounds = {0, 0, 1280, 720};
+	SDL_GetDisplayBounds(curSec, &newMainBounds);
+	SDL_GetDisplayBounds(curMain, &newSecBounds);
+
+	const char* videoDriver = SDL_GetCurrentVideoDriver();
+	const bool isWayland = (videoDriver != nullptr && std::strcmp(videoDriver, "wayland") == 0);
+
+	// Move main window to newMainBounds
+	const bool mainWasFS = (SDL_GetWindowFlags(sdlWindow) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP)) != 0;
+	if (mainWasFS)
+		SDL_SetWindowFullscreen(sdlWindow, 0);
+	SDL_SetWindowPosition(sdlWindow, isWayland ? SDL_WINDOWPOS_CENTERED_DISPLAY(curSec) : newMainBounds.x,
+		isWayland ? SDL_WINDOWPOS_CENTERED_DISPLAY(curSec) : newMainBounds.y);
+	SDL_SetWindowSize(sdlWindow, newMainBounds.w, newMainBounds.h);
+	if (mainWasFS || isWayland)
+		SDL_SetWindowFullscreen(sdlWindow, SDL_WINDOW_FULLSCREEN_DESKTOP);
+
+	// Move secondary window to newSecBounds
+	if (sdlWindow2 != nullptr) {
+		const bool secWasFS = (SDL_GetWindowFlags(sdlWindow2) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP)) != 0;
+		if (secWasFS)
+			SDL_SetWindowFullscreen(sdlWindow2, 0);
+		SDL_SetWindowPosition(sdlWindow2, isWayland ? SDL_WINDOWPOS_CENTERED_DISPLAY(curMain) : newSecBounds.x,
+			isWayland ? SDL_WINDOWPOS_CENTERED_DISPLAY(curMain) : newSecBounds.y);
+		SDL_SetWindowSize(sdlWindow2, newSecBounds.w, newSecBounds.h);
+		if (secWasFS || (isWayland && configHandler->GetBool("SecondaryWindowBorderless")))
+			SDL_SetWindowFullscreen(sdlWindow2, SDL_WINDOW_FULLSCREEN_DESKTOP);
+		UpdateSecondaryWindowGeometry();
+	}
+
+	UpdateGLConfigs();
+	UpdateGLGeometry();
+	LOG("[GR::%s] Swapped displays: main=%d secondary=%d", __func__, curSec, curMain);
+}
+
+bool CGlobalRendering::MakeCurrentSecondaryWindow() const
+{
+	if (sdlWindow2 == nullptr || glContext == nullptr)
+		return false;
+	glFlush();
+	if (SDL_GL_MakeCurrent(sdlWindow2, glContext) != 0) {
+		LOG_L(L_ERROR, "[GR::%s] SDL_GL_MakeCurrent(sdlWindow2) failed: %s", __func__, SDL_GetError());
+		// Restore main window context immediately so subsequent GL calls never run with a null context
+		SDL_GL_MakeCurrent(sdlWindow, glContext);
+		return false;
+	}
+	return true;
+}
+
+bool CGlobalRendering::MakeCurrentMainWindow() const
+{
+	if (sdlWindow == nullptr || glContext == nullptr)
+		return false;
+	glFlush();
+	if (SDL_GL_MakeCurrent(sdlWindow, glContext) != 0) {
+		LOG_L(L_ERROR, "[GR::%s] SDL_GL_MakeCurrent(sdlWindow) failed: %s", __func__, SDL_GetError());
+		return false;
+	}
+	return true;
+}
+
+void CGlobalRendering::SwapSecondaryBuffers() const
+{
+	if (sdlWindow2 != nullptr && secondaryWindowVisible)
+		SDL_GL_SwapWindow(sdlWindow2);
+}
+
+CGlobalRendering::ScopedSecondaryViewport::ScopedSecondaryViewport(CGlobalRendering* gr_, bool setGLViewport)
+	: gr(gr_)
+	, active(false)
+{
+	if (gr == nullptr || !gr->IsSecondaryWindowActive())
+		return;
+	const AuxWindow* primary = gr->GetPrimaryAuxWindow();
+	if (primary == nullptr)
+		return;
+	InitForAux(*primary, setGLViewport);
+}
+
+CGlobalRendering::ScopedSecondaryViewport::ScopedSecondaryViewport(CGlobalRendering* gr_, const AuxWindow& win, bool setGLViewport)
+	: gr(gr_)
+	, active(false)
+{
+	if (gr == nullptr || win.sdlWindow == nullptr || !win.visible)
+		return;
+	InitForAux(win, setGLViewport);
+}
+
+void CGlobalRendering::ScopedSecondaryViewport::InitForAux(const AuxWindow& win, bool setGLViewport)
+{
+	active = true;
+	savedViewPosX = gr->viewPosX;
+	savedViewPosY = gr->viewPosY;
+	savedViewSizeX = gr->viewSizeX;
+	savedViewSizeY = gr->viewSizeY;
+	savedWinSizeX = gr->winSizeX;
+	savedWinSizeY = gr->winSizeY;
+	savedScreenSizeX = gr->screenSizeX;
+	savedScreenSizeY = gr->screenSizeY;
+	savedWinPosX = gr->winPosX;
+	savedWinPosY = gr->winPosY;
+	savedPixelX = gr->pixelX;
+	savedPixelY = gr->pixelY;
+	savedScreenViewMatrix = gr->screenViewMatrix;
+	savedScreenProjMatrix = gr->screenProjMatrix;
+	savedRenderingSecondary = gr->renderingSecondaryWindow;
+	savedActiveAuxId = gr->activeAuxWindowId;
+
+	gr->renderingSecondaryWindow = true;
+	gr->activeAuxWindowId = win.id;
+	gr->viewPosX = 0;
+	gr->viewPosY = 0;
+	gr->viewSizeX = win.sizeX;
+	gr->viewSizeY = win.uiHeight;
+	gr->winSizeX = win.sizeX;
+	gr->winSizeY = win.uiHeight;
+	gr->screenSizeX = win.sizeX;
+	gr->screenSizeY = win.uiHeight;
+	gr->winPosX = 0;
+	gr->winPosY = 0;
+	gr->pixelX = 1.0f / std::max(1, win.sizeX);
+	gr->pixelY = 1.0f / std::max(1, win.uiHeight);
+
+	static constexpr float2 screenParameters = { 0.36f, 0.60f };
+	const float vsx = static_cast<float>(win.sizeX);
+	const float vsy = static_cast<float>(win.uiHeight);
+	const float hssx = 0.5f * vsx;
+	const float hssy = 0.5f * vsy;
+	const float zplane = screenParameters.y * (vsx / screenParameters.x);
+	const float znear = zplane * 0.5f;
+	const float zfar = zplane * 2.0f;
+	constexpr float zfact = 0.5f;
+	const float left = -hssx * zfact;
+	const float bottom = -hssy * zfact;
+	const float right = hssx * zfact;
+	const float top = hssy * zfact;
+
+	gr->screenViewMatrix = CMatrix44f{ float3{left / zfact, bottom / zfact, -zplane} };
+	gr->screenProjMatrix = CMatrix44f::ClipPerspProj(left, right, bottom, top, znear, zfar, gr->supportClipSpaceControl * 1.0f);
+
+	if (setGLViewport)
+		glViewport(0, 0, win.sizeX, win.uiHeight);
+}
+
+CGlobalRendering::ScopedSecondaryViewport::~ScopedSecondaryViewport()
+{
+	if (!active)
+		return;
+
+	gr->viewPosX = savedViewPosX;
+	gr->viewPosY = savedViewPosY;
+	gr->viewSizeX = savedViewSizeX;
+	gr->viewSizeY = savedViewSizeY;
+	gr->winSizeX = savedWinSizeX;
+	gr->winSizeY = savedWinSizeY;
+	gr->screenSizeX = savedScreenSizeX;
+	gr->screenSizeY = savedScreenSizeY;
+	gr->winPosX = savedWinPosX;
+	gr->winPosY = savedWinPosY;
+	gr->pixelX = savedPixelX;
+	gr->pixelY = savedPixelY;
+	gr->screenViewMatrix = savedScreenViewMatrix;
+	gr->screenProjMatrix = savedScreenProjMatrix;
+	gr->renderingSecondaryWindow = savedRenderingSecondary;
+	gr->activeAuxWindowId = savedActiveAuxId;
 }
 
 
@@ -615,6 +1230,7 @@ void CGlobalRendering::MakeCurrentContext(bool clear) const {
 
 
 void CGlobalRendering::DestroyWindowAndContext() {
+	DestroySecondaryWindow();
 	if (!sdlWindow)
 		return;
 
@@ -1217,6 +1833,22 @@ void CGlobalRendering::SetWindowTitle(const std::string& title)
 
 void CGlobalRendering::SetWindowAttributes(SDL_Window* window)
 {
+	const char* vd = SDL_GetCurrentVideoDriver();
+	if (configHandler->GetBool("SecondaryWindow") && vd != nullptr && std::strcmp(vd, "wayland") == 0) {
+		borderless = true;
+		fullScreen = true;
+		numDisplays = SDL_GetNumVideoDisplays();
+		for (int d = 0; d < numDisplays; ++d) {
+			SDL_Rect b = {};
+			if (SDL_GetDisplayBounds(d, &b) == 0 && b.w >= b.h) {
+				winPosX = b.x;
+				winPosY = b.y;
+				SDL_SetWindowFullscreen(window, SDL_WINDOW_FULLSCREEN_DESKTOP);
+				return;
+			}
+		}
+	}
+
 	// Get wanted state
 	borderless = configHandler->GetBool("WindowBorderless");
 	fullScreen = configHandler->GetBool("Fullscreen");
@@ -1317,6 +1949,9 @@ bool CGlobalRendering::GetWindowInputGrabbing()
 
 bool CGlobalRendering::SetWindowInputGrabbing(bool enable)
 {
+	if (secondaryWindowEnabled)
+		enable = false;
+
 	// SDL_SetWindowGrab deadlocks in case it's called from non-main thread (during the MT loading).
 
 	static auto SetWindowGrabImpl = [](SDL_Window* sdlWindow, bool enable) {

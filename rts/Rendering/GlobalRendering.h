@@ -48,6 +48,80 @@ public:
 	SDL_Window* GetWindow() { return sdlWindow; }
 	SDL_GLContext GetContext() { return glContext; }
 
+	struct AuxWindow {
+		int id = 0; // 1-based stable engine ID
+		SDL_Window* sdlWindow = nullptr;
+		uint32_t sdlWindowId = 0;
+		int displayIndex = -1;
+		bool visible = false;
+		bool borderless = true;
+		bool drawMinimap = false;
+		float minimapRatio = 0.0f; // 0.0 = pure LuaUI surface, 0.2..0.8 = split minimap+UI
+		int settleFrames = 0;
+		int sizeX = 0;
+		int sizeY = 0;
+		int uiHeight = 0;
+		int minimapPosY = 0;
+		int minimapSizeY = 0;
+		int mouseX = -10000;
+		int mouseY = -10000;
+		bool mouseInside = false;
+		std::array<bool, 6> mouseButtons = {};
+		bool minimapOwned = false;
+		int activeButton = 0;
+	};
+
+	int CreateAuxWindow(const char* title, int displayIndex, int w, int h, bool borderless, bool drawMinimap, float minimapRatio);
+	bool DestroyAuxWindow(int auxId);
+	void DestroyAllAuxWindows();
+	bool ShowAuxWindow(int auxId, bool show);
+	void UpdateAuxWindowGeometry(AuxWindow& win);
+	void SetAuxWindowResolution(int auxId, int w, int h, bool borderless);
+	AuxWindow* GetAuxWindow(int auxId);
+	const AuxWindow* GetAuxWindow(int auxId) const;
+	AuxWindow* FindAuxWindowBySDLId(uint32_t sdlWinId);
+	AuxWindow* GetPrimaryAuxWindow() { return auxWindows.empty() ? nullptr : &auxWindows.front(); }
+	const AuxWindow* GetPrimaryAuxWindow() const { return auxWindows.empty() ? nullptr : &auxWindows.front(); }
+	bool MakeCurrentAuxWindow(const AuxWindow& win) const;
+	void SwapAuxWindowBuffers(const AuxWindow& win) const;
+	bool HasActiveAuxWindow() const;
+	bool IsAnyAuxMouseInside() const;
+	bool IsAuxSDLWindow(SDL_Window* win) const;
+	void ClearAllAuxMouseHover();
+	void SyncPrimaryAuxLegacyFields();
+
+	bool CreateSecondaryWindow(const char* title);
+	void DestroySecondaryWindow();
+	void ShowSecondaryWindow(bool show);
+	void UpdateSecondaryWindowGeometry();
+	int GetSecondaryDisplayIndex() const;
+	void SetSecondaryWindowEnabled(bool enabled);
+	void SetSecondaryWindowResolution(int w, int h, bool borderless);
+	void SwapSecondaryWindowDisplays();
+	bool MakeCurrentSecondaryWindow() const;
+	bool MakeCurrentMainWindow() const;
+	void SwapSecondaryBuffers() const;
+	bool IsSecondaryWindowActive() const { return secondaryWindowEnabled && sdlWindow2 != nullptr && secondaryWindowVisible; }
+
+	struct ScopedSecondaryViewport {
+		CGlobalRendering* gr;
+		int savedViewPosX, savedViewPosY, savedViewSizeX, savedViewSizeY;
+		int savedWinSizeX, savedWinSizeY, savedScreenSizeX, savedScreenSizeY;
+		int savedWinPosX, savedWinPosY;
+		float savedPixelX, savedPixelY;
+		CMatrix44f savedScreenViewMatrix;
+		CMatrix44f savedScreenProjMatrix;
+		bool savedRenderingSecondary;
+		int savedActiveAuxId;
+		bool active;
+
+		explicit ScopedSecondaryViewport(CGlobalRendering* gr_, bool setGLViewport = true);
+		ScopedSecondaryViewport(CGlobalRendering* gr_, const AuxWindow& win, bool setGLViewport = true);
+		~ScopedSecondaryViewport();
+	private:
+		void InitForAux(const AuxWindow& win, bool setGLViewport);
+	};
+
 	void DestroyWindowAndContext();
 	void KillSDL() const;
 	void PostInit();
@@ -383,6 +457,30 @@ public:
 public:
 	SDL_Window* sdlWindow;
 	SDL_GLContext glContext;
+
+	// Auxiliary monitor windows (arbitrary number of additional SDL windows sharing glContext)
+	std::vector<AuxWindow> auxWindows;
+	int nextAuxWindowId = 1;
+	int activeAuxWindowId = 0; // 0 = main window, >0 = AuxWindow::id currently rendering/handling input
+
+	// Legacy primary secondary-window convenience fields (synced with auxWindows[0])
+	SDL_Window* sdlWindow2 = nullptr;
+	uint32_t sdlWindowId = 0;
+	uint32_t sdlWindow2Id = 0;
+	bool secondaryWindowEnabled = false;
+	bool secondaryWindowVisible = false;
+	int secondaryWindowSettleFrames = 0;
+	bool renderingSecondaryWindow = false;
+	int win2SizeX = 0;
+	int win2SizeY = 0;
+	int win2UiHeight = 0;
+	int win2MinimapPosY = 0;
+	int win2MinimapSizeY = 0;
+	float secondaryWindowMinimapRatio = 0.5f;
+	int secMouseX = -10000;
+	int secMouseY = -10000;
+	bool secMouseInside = false;
+	std::array<bool, 6> secMouseButtons = {};
 public:
 	/**
 	* @brief maximum texture unit number

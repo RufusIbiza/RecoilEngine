@@ -288,6 +288,9 @@ CGame::CGame(const std::string& mapFileName, const std::string& modFileName, ILo
 
 CGame::~CGame()
 {
+	if (globalRendering != nullptr)
+		globalRendering->ShowSecondaryWindow(false);
+
 	ENTER_SYNCED_CODE();
 	LOG("[Game::%s][1]", __func__);
 
@@ -1569,6 +1572,98 @@ bool CGame::Draw() {
 	lastDrawFrameTime = currentTimePostDraw;
 
 	return true;
+}
+
+
+void CGame::DrawSecondaryWindow()
+{
+	RECOIL_DETAILED_TRACY_ZONE;
+	if (globalRendering == nullptr)
+		return;
+
+	// Ensure the configured primary secondary window is shown once in-game
+	if (globalRendering->secondaryWindowEnabled && !globalRendering->secondaryWindowVisible) {
+		globalRendering->ShowSecondaryWindow(true);
+		if (minimap != nullptr)
+			minimap->UpdateGeometry();
+		return;
+	}
+
+	if (globalRendering->auxWindows.empty())
+		return;
+
+	SCOPED_TIMER("Draw::SecondaryWindow");
+	bool drewAny = false;
+
+	for (auto& aw : globalRendering->auxWindows) {
+		if (aw.sdlWindow == nullptr || !aw.visible)
+			continue;
+
+		if (aw.settleFrames > 0) {
+			--aw.settleFrames;
+			if (aw.settleFrames == 0) {
+				globalRendering->UpdateAuxWindowGeometry(aw);
+				globalRendering->SyncPrimaryAuxLegacyFields();
+				if (aw.drawMinimap && minimap != nullptr)
+					minimap->UpdateGeometry();
+			}
+			continue;
+		}
+
+		glBindVertexArray(0);
+		glUseProgram(0);
+		glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+		if (!globalRendering->MakeCurrentAuxWindow(aw))
+			continue;
+
+		drewAny = true;
+		glBindFramebuffer(GL_FRAMEBUFFER, 0);
+		glDisable(GL_SCISSOR_TEST);
+		glDisable(GL_DEPTH_TEST);
+		glViewport(0, 0, aw.sizeX, aw.sizeY);
+		glClearColor(0.05f, 0.06f, 0.08f, 1.0f);
+		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+
+		if (aw.drawMinimap && aw.minimapSizeY > 0 && minimap != nullptr) {
+			minimap->DrawForSecondaryWindow();
+
+			// Subtle horizontal divider line between minimap and UI area
+			glViewport(0, 0, aw.sizeX, aw.sizeY);
+			glMatrixMode(GL_PROJECTION);
+			glPushMatrix();
+			glLoadIdentity();
+			gluOrtho2D(0.0, aw.sizeX, 0.0, aw.sizeY);
+			glMatrixMode(GL_MODELVIEW);
+			glPushMatrix();
+			glLoadIdentity();
+			glDisable(GL_TEXTURE_2D);
+			glColor4f(0.25f, 0.30f, 0.38f, 1.0f);
+			glBegin(GL_LINES);
+				glVertex2f(0.0f, static_cast<float>(aw.uiHeight));
+				glVertex2f(static_cast<float>(aw.sizeX), static_cast<float>(aw.uiHeight));
+			glEnd();
+			glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+			glPopMatrix();
+			glMatrixMode(GL_PROJECTION);
+			glPopMatrix();
+			glMatrixMode(GL_MODELVIEW);
+		}
+
+		if (luaUI != nullptr) {
+			luaUI->DrawAuxScreen(aw.id);
+		}
+
+		glBindVertexArray(0);
+		glUseProgram(0);
+		globalRendering->SwapAuxWindowBuffers(aw);
+	}
+
+	if (drewAny) {
+		globalRendering->MakeCurrentMainWindow();
+		globalRendering->LoadViewport();
+		glEnable(GL_DEPTH_TEST);
+	}
 }
 
 

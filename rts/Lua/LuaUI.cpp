@@ -30,6 +30,8 @@
 #include "LuaZip.h"
 #include "Game/Camera.h"
 #include "Game/GlobalUnsynced.h"
+#include "Game/UI/MiniMap.h"
+#include "Rendering/GlobalRendering.h"
 #include "Sim/Misc/GlobalSynced.h"
 #include "Sim/Misc/LosHandler.h"
 #include "Sim/Units/CommandAI/CommandDescription.h"
@@ -173,6 +175,10 @@ CLuaUI::CLuaUI()
 
 CLuaUI::~CLuaUI()
 {
+	if (L != nullptr && secondaryHandlerRef != LUA_NOREF) {
+		luaL_unref(L, LUA_REGISTRYINDEX, secondaryHandlerRef);
+		secondaryHandlerRef = LUA_NOREF;
+	}
 	luaUI = nullptr;
 }
 
@@ -266,12 +272,663 @@ void CLuaUI::UpdateTeams()
 
 bool CLuaUI::LoadCFunctions(lua_State* L)
 {
-	lua_createtable(L, 0, 1);
+	lua_createtable(L, 0, 5);
 
 	REGISTER_LUA_CFUNC(SetShockFrontFactors);
+	REGISTER_LUA_CFUNC(SetSecondaryWindowHandler);
+	REGISTER_LUA_CFUNC(GetSecondaryViewGeometry);
+	REGISTER_LUA_CFUNC(GetSecondaryMouseState);
+	REGISTER_LUA_CFUNC(IsSecondaryWindowActive);
+	REGISTER_LUA_CFUNC(SetSecondaryWindowEnabled);
+	REGISTER_LUA_CFUNC(SetSecondaryWindowResolution);
+	REGISTER_LUA_CFUNC(SwapSecondaryWindowDisplays);
+	REGISTER_LUA_CFUNC(GetSecondaryDisplayIndex);
+	REGISTER_LUA_CFUNC(CreateAuxWindow);
+	REGISTER_LUA_CFUNC(DestroyAuxWindow);
+	REGISTER_LUA_CFUNC(ShowAuxWindow);
+	REGISTER_LUA_CFUNC(SetAuxWindowResolution);
+	REGISTER_LUA_CFUNC(GetAuxWindowCount);
+	REGISTER_LUA_CFUNC(GetAuxWindowGeometry);
+	REGISTER_LUA_CFUNC(SetAuxWindowHandler);
+	REGISTER_LUA_CFUNC(GetRealWidgetHandler);
 
 	lua_setglobal(L, "Spring");
 	return true;
+}
+
+int CLuaUI::GetRealWidgetHandler(lua_State* L)
+{
+	if (globalRendering == nullptr || !globalRendering->secondaryWindowEnabled)
+		return 0;
+
+	// First check global widgetHandler
+	lua_getglobal(L, "widgetHandler");
+	if (lua_istable(L, -1))
+		return 1;
+	lua_pop(L, 1);
+
+	// In BAR's barwidgets.lua, widgetHandler is a local upvalue of global DrawScreen
+	lua_getglobal(L, "DrawScreen");
+	if (lua_isfunction(L, -1)) {
+		for (int i = 1; i <= 16; ++i) {
+			const char* upName = lua_getupvalue(L, -1, i);
+			if (upName == nullptr)
+				break;
+			if (std::strcmp(upName, "widgetHandler") == 0 && lua_istable(L, -1)) {
+				lua_remove(L, -2); // remove DrawScreen closure
+				return 1;
+			}
+			lua_pop(L, 1);
+		}
+	}
+	lua_pop(L, 1);
+	return 0;
+}
+
+
+int CLuaUI::GetAuxHandlerRef(int auxId) const
+{
+	auto it = auxHandlerRefs.find(auxId);
+	if (it != auxHandlerRefs.end() && it->second != LUA_NOREF)
+		return it->second;
+	if (auxId == 1)
+		return secondaryHandlerRef;
+	return LUA_NOREF;
+}
+
+/***
+ * Register a Lua callback table for the primary secondary monitor window (auxiliary window 1).
+ * @function Spring.SetSecondaryWindowHandler
+ * @param handler table? Table with optional callbacks: `Draw`, `MousePress`, `MouseMove`, `MouseRelease`, `MouseWheel`, `Resize`.
+ */
+int CLuaUI::SetSecondaryWindowHandler(lua_State* L)
+{
+	if (luaUI == nullptr)
+		return 0;
+
+	if (luaUI->secondaryHandlerRef != LUA_NOREF) {
+		luaL_unref(L, LUA_REGISTRYINDEX, luaUI->secondaryHandlerRef);
+		luaUI->secondaryHandlerRef = LUA_NOREF;
+	}
+
+	if (lua_istable(L, 1)) {
+		lua_pushvalue(L, 1);
+		luaUI->secondaryHandlerRef = luaL_ref(L, LUA_REGISTRYINDEX);
+	}
+	return 0;
+}
+
+/***
+ * Get the UI viewport geometry of the primary secondary monitor window.
+ * @function Spring.GetSecondaryViewGeometry
+ * @return number width
+ * @return number uiHeight
+ * @return number posX
+ * @return number posY
+ * @return number fullWidth
+ * @return number fullHeight
+ */
+int CLuaUI::GetSecondaryViewGeometry(lua_State* L)
+{
+	if (globalRendering == nullptr || !globalRendering->IsSecondaryWindowActive()) {
+		lua_pushnumber(L, 0);
+		lua_pushnumber(L, 0);
+		lua_pushnumber(L, 0);
+		lua_pushnumber(L, 0);
+		lua_pushnumber(L, 0);
+		lua_pushnumber(L, 0);
+		return 6;
+	}
+	lua_pushnumber(L, globalRendering->win2SizeX);
+	lua_pushnumber(L, globalRendering->win2UiHeight);
+	lua_pushnumber(L, 0);
+	lua_pushnumber(L, 0);
+	lua_pushnumber(L, globalRendering->win2SizeX);
+	lua_pushnumber(L, globalRendering->win2SizeY);
+	return 6;
+}
+
+/***
+ * Get the mouse position and button states on the primary secondary monitor window.
+ * @function Spring.GetSecondaryMouseState
+ * @return number x
+ * @return number y
+ * @return boolean lmb
+ * @return boolean mmb
+ * @return boolean rmb
+ * @return boolean offscreen
+ */
+int CLuaUI::GetSecondaryMouseState(lua_State* L)
+{
+	if (globalRendering == nullptr || !globalRendering->IsSecondaryWindowActive()) {
+		lua_pushnumber(L, 0);
+		lua_pushnumber(L, 0);
+		lua_pushboolean(L, false);
+		lua_pushboolean(L, false);
+		lua_pushboolean(L, false);
+		lua_pushboolean(L, true);
+		return 6;
+	}
+	lua_pushnumber(L, globalRendering->secMouseX);
+	lua_pushnumber(L, globalRendering->win2SizeY - 1 - globalRendering->secMouseY);
+	lua_pushboolean(L, globalRendering->secMouseButtons[1]);
+	lua_pushboolean(L, globalRendering->secMouseButtons[2]);
+	lua_pushboolean(L, globalRendering->secMouseButtons[3]);
+	lua_pushboolean(L, !globalRendering->secMouseInside);
+	return 6;
+}
+
+/***
+ * Check whether the primary secondary monitor window is currently enabled and created.
+ * @function Spring.IsSecondaryWindowActive
+ * @return boolean active
+ */
+int CLuaUI::IsSecondaryWindowActive(lua_State* L)
+{
+	lua_pushboolean(L, globalRendering != nullptr && globalRendering->secondaryWindowEnabled && globalRendering->sdlWindow2 != nullptr);
+	return 1;
+}
+
+/***
+ * Enable or disable the primary secondary monitor window at runtime.
+ * @function Spring.SetSecondaryWindowEnabled
+ * @param enabled boolean
+ */
+int CLuaUI::SetSecondaryWindowEnabled(lua_State* L)
+{
+	if (globalRendering == nullptr)
+		return 0;
+	const bool enabled = luaL_optboolean(L, 1, false);
+	globalRendering->SetSecondaryWindowEnabled(enabled);
+	if (minimap != nullptr)
+		minimap->UpdateGeometry();
+	if (enabled && luaUI != nullptr && globalRendering->IsSecondaryWindowActive())
+		luaUI->SecondaryViewResize(globalRendering->win2SizeX, globalRendering->win2UiHeight);
+	return 0;
+}
+
+/***
+ * Set the resolution and borderless mode of the primary secondary monitor window.
+ * @function Spring.SetSecondaryWindowResolution
+ * @param width integer
+ * @param height integer
+ * @param borderless boolean? (Default: `true`)
+ */
+int CLuaUI::SetSecondaryWindowResolution(lua_State* L)
+{
+	if (globalRendering == nullptr)
+		return 0;
+	const int w = luaL_checkint(L, 1);
+	const int h = luaL_checkint(L, 2);
+	const bool borderless = luaL_optboolean(L, 3, true);
+	globalRendering->SetSecondaryWindowResolution(w, h, borderless);
+	if (minimap != nullptr)
+		minimap->UpdateGeometry();
+	if (luaUI != nullptr && globalRendering->IsSecondaryWindowActive())
+		luaUI->SecondaryViewResize(globalRendering->win2SizeX, globalRendering->win2UiHeight);
+	return 0;
+}
+
+/***
+ * Swap which displays host the main game window and the primary secondary monitor window.
+ * @function Spring.SwapSecondaryWindowDisplays
+ */
+int CLuaUI::SwapSecondaryWindowDisplays(lua_State* L)
+{
+	if (globalRendering == nullptr)
+		return 0;
+	globalRendering->SwapSecondaryWindowDisplays();
+	if (minimap != nullptr)
+		minimap->UpdateGeometry();
+	if (luaUI != nullptr && globalRendering->IsSecondaryWindowActive())
+		luaUI->SecondaryViewResize(globalRendering->win2SizeX, globalRendering->win2UiHeight);
+	return 0;
+}
+
+/***
+ * Get the 1-based display index currently hosting the primary secondary monitor window.
+ * @function Spring.GetSecondaryDisplayIndex
+ * @return integer displayIndex
+ */
+int CLuaUI::GetSecondaryDisplayIndex(lua_State* L)
+{
+	if (globalRendering == nullptr) {
+		lua_pushnumber(L, 1);
+		return 1;
+	}
+	lua_pushnumber(L, globalRendering->GetSecondaryDisplayIndex() + 1);
+	return 1;
+}
+
+/***
+ * Create a new auxiliary display window sharing the main OpenGL context.
+ * @function Spring.CreateAuxWindow
+ * @param opts table? Optional table: `{ title=string, display=integer (1-based, 0=auto), width=integer, height=integer, borderless=boolean, drawMinimap=boolean, minimapRatio=number, visible=boolean }`
+ * @return integer auxId Stable 1-based auxiliary window ID (0 on failure).
+ */
+int CLuaUI::CreateAuxWindow(lua_State* L)
+{
+	if (globalRendering == nullptr) {
+		lua_pushnumber(L, 0);
+		return 1;
+	}
+	std::string title = "Recoil - Auxiliary Display";
+	int displayIdx = -1;
+	int w = 0;
+	int h = 0;
+	bool borderless = true;
+	bool drawMinimap = false;
+	float minimapRatio = 0.0f;
+	bool visible = true;
+
+	if (lua_istable(L, 1)) {
+		lua_getfield(L, 1, "title");
+		if (lua_isstring(L, -1)) title = lua_tostring(L, -1);
+		lua_pop(L, 1);
+
+		lua_getfield(L, 1, "display");
+		if (lua_isnumber(L, -1)) displayIdx = lua_tointeger(L, -1) - 1;
+		lua_pop(L, 1);
+
+		lua_getfield(L, 1, "width");
+		if (lua_isnumber(L, -1)) w = lua_tointeger(L, -1);
+		lua_pop(L, 1);
+
+		lua_getfield(L, 1, "height");
+		if (lua_isnumber(L, -1)) h = lua_tointeger(L, -1);
+		lua_pop(L, 1);
+
+		lua_getfield(L, 1, "borderless");
+		if (lua_isboolean(L, -1)) borderless = lua_toboolean(L, -1) != 0;
+		lua_pop(L, 1);
+
+		lua_getfield(L, 1, "drawMinimap");
+		if (lua_isboolean(L, -1)) drawMinimap = lua_toboolean(L, -1) != 0;
+		lua_pop(L, 1);
+
+		lua_getfield(L, 1, "minimapRatio");
+		if (lua_isnumber(L, -1)) minimapRatio = static_cast<float>(lua_tonumber(L, -1));
+		lua_pop(L, 1);
+
+		lua_getfield(L, 1, "visible");
+		if (lua_isboolean(L, -1)) visible = lua_toboolean(L, -1) != 0;
+		lua_pop(L, 1);
+	}
+
+	const int auxId = globalRendering->CreateAuxWindow(title.c_str(), displayIdx, w, h, borderless, drawMinimap, minimapRatio);
+	if (auxId > 0 && visible)
+		globalRendering->ShowAuxWindow(auxId, true);
+	lua_pushnumber(L, auxId);
+	return 1;
+}
+
+/***
+ * Destroy an auxiliary display window by ID.
+ * @function Spring.DestroyAuxWindow
+ * @param auxId integer
+ * @return boolean destroyed
+ */
+int CLuaUI::DestroyAuxWindow(lua_State* L)
+{
+	if (globalRendering == nullptr) {
+		lua_pushboolean(L, false);
+		return 1;
+	}
+	const int auxId = luaL_checkint(L, 1);
+	if (luaUI != nullptr) {
+		auto it = luaUI->auxHandlerRefs.find(auxId);
+		if (it != luaUI->auxHandlerRefs.end()) {
+			if (it->second != LUA_NOREF)
+				luaL_unref(L, LUA_REGISTRYINDEX, it->second);
+			luaUI->auxHandlerRefs.erase(it);
+		}
+	}
+	lua_pushboolean(L, globalRendering->DestroyAuxWindow(auxId));
+	return 1;
+}
+
+/***
+ * Show or hide an auxiliary display window by ID.
+ * @function Spring.ShowAuxWindow
+ * @param auxId integer
+ * @param show boolean
+ * @return boolean ok
+ */
+int CLuaUI::ShowAuxWindow(lua_State* L)
+{
+	if (globalRendering == nullptr) {
+		lua_pushboolean(L, false);
+		return 1;
+	}
+	const int auxId = luaL_checkint(L, 1);
+	const bool show = luaL_optboolean(L, 2, true);
+	lua_pushboolean(L, globalRendering->ShowAuxWindow(auxId, show));
+	return 1;
+}
+
+/***
+ * Set the resolution and borderless mode of an auxiliary display window by ID.
+ * @function Spring.SetAuxWindowResolution
+ * @param auxId integer
+ * @param width integer
+ * @param height integer
+ * @param borderless boolean? (Default: `true`)
+ */
+int CLuaUI::SetAuxWindowResolution(lua_State* L)
+{
+	if (globalRendering == nullptr)
+		return 0;
+	const int auxId = luaL_checkint(L, 1);
+	const int w = luaL_checkint(L, 2);
+	const int h = luaL_checkint(L, 3);
+	const bool borderless = luaL_optboolean(L, 4, true);
+	globalRendering->SetAuxWindowResolution(auxId, w, h, borderless);
+	if (const auto* aw = globalRendering->GetAuxWindow(auxId)) {
+		if (aw->drawMinimap && minimap != nullptr)
+			minimap->UpdateGeometry();
+		if (luaUI != nullptr && aw->visible)
+			luaUI->AuxViewResize(auxId, aw->sizeX, aw->uiHeight);
+	}
+	return 0;
+}
+
+/***
+ * Get the number of currently created auxiliary display windows.
+ * @function Spring.GetAuxWindowCount
+ * @return integer count
+ */
+int CLuaUI::GetAuxWindowCount(lua_State* L)
+{
+	lua_pushnumber(L, globalRendering != nullptr ? static_cast<int>(globalRendering->auxWindows.size()) : 0);
+	return 1;
+}
+
+/***
+ * Get the geometry and display index of an auxiliary display window by ID.
+ * @function Spring.GetAuxWindowGeometry
+ * @param auxId integer
+ * @return number width
+ * @return number uiHeight
+ * @return number fullHeight
+ * @return number minimapHeight
+ * @return integer displayIndex (1-based)
+ */
+int CLuaUI::GetAuxWindowGeometry(lua_State* L)
+{
+	const int auxId = luaL_checkint(L, 1);
+	const auto* aw = (globalRendering != nullptr) ? globalRendering->GetAuxWindow(auxId) : nullptr;
+	if (aw == nullptr) {
+		lua_pushnumber(L, 0);
+		lua_pushnumber(L, 0);
+		lua_pushnumber(L, 0);
+		lua_pushnumber(L, 0);
+		lua_pushnumber(L, 0);
+		return 5;
+	}
+	lua_pushnumber(L, aw->sizeX);
+	lua_pushnumber(L, aw->uiHeight);
+	lua_pushnumber(L, aw->sizeY);
+	lua_pushnumber(L, aw->minimapSizeY);
+	lua_pushnumber(L, aw->displayIndex + 1);
+	return 5;
+}
+
+/***
+ * Register a Lua callback table for a specific auxiliary display window.
+ * @function Spring.SetAuxWindowHandler
+ * @param auxId integer
+ * @param handler table? Table with optional callbacks: `Draw`, `MousePress`, `MouseMove`, `MouseRelease`, `MouseWheel`, `Resize`.
+ */
+int CLuaUI::SetAuxWindowHandler(lua_State* L)
+{
+	if (luaUI == nullptr)
+		return 0;
+	const int auxId = luaL_checkint(L, 1);
+	auto it = luaUI->auxHandlerRefs.find(auxId);
+	if (it != luaUI->auxHandlerRefs.end() && it->second != LUA_NOREF) {
+		luaL_unref(L, LUA_REGISTRYINDEX, it->second);
+		luaUI->auxHandlerRefs.erase(it);
+	}
+	if (lua_istable(L, 2)) {
+		lua_pushvalue(L, 2);
+		luaUI->auxHandlerRefs[auxId] = luaL_ref(L, LUA_REGISTRYINDEX);
+	}
+	return 0;
+}
+
+void CLuaUI::DrawAuxScreen(int auxId)
+{
+	const int handlerRef = GetAuxHandlerRef(auxId);
+	const auto* aw = (globalRendering != nullptr) ? globalRendering->GetAuxWindow(auxId) : nullptr;
+	if (L == nullptr || handlerRef == LUA_NOREF || aw == nullptr || aw->sdlWindow == nullptr || !aw->visible)
+		return;
+
+	LUA_CALL_IN_CHECK(L);
+	luaL_checkstack(L, 6, __func__);
+
+	const int top = lua_gettop(L);
+	lua_rawgeti(L, LUA_REGISTRYINDEX, handlerRef);
+	if (!lua_istable(L, -1)) {
+		lua_settop(L, top);
+		return;
+	}
+	lua_getfield(L, -1, "Draw");
+	if (!lua_isfunction(L, -1)) {
+		lua_settop(L, top);
+		return;
+	}
+
+	CGlobalRendering::ScopedSecondaryViewport scopedVp(globalRendering, *aw, true);
+	LuaOpenGL::EnableDrawScreen();
+	LuaOpenGL::SetDrawingEnabled(L, true);
+
+	lua_pushnumber(L, aw->sizeX);
+	lua_pushnumber(L, aw->uiHeight);
+	if (lua_pcall(L, 2, 0, 0) != 0) {
+		LOG_L(L_ERROR, "[CLuaUI::%s] %s", __func__, lua_tostring(L, -1));
+	}
+
+	LuaOpenGL::SetDrawingEnabled(L, false);
+	LuaOpenGL::DisableDrawScreen();
+	lua_settop(L, top);
+}
+
+bool CLuaUI::AuxMousePress(int auxId, int x, int y, int button)
+{
+	const int handlerRef = GetAuxHandlerRef(auxId);
+	const auto* aw = (globalRendering != nullptr) ? globalRendering->GetAuxWindow(auxId) : nullptr;
+	if (L == nullptr || handlerRef == LUA_NOREF || aw == nullptr || !aw->visible)
+		return false;
+
+	LUA_CALL_IN_CHECK(L, false);
+	luaL_checkstack(L, 6, __func__);
+
+	const int top = lua_gettop(L);
+	lua_rawgeti(L, LUA_REGISTRYINDEX, handlerRef);
+	if (!lua_istable(L, -1)) {
+		lua_settop(L, top);
+		return false;
+	}
+	lua_getfield(L, -1, "MousePress");
+	if (!lua_isfunction(L, -1)) {
+		lua_settop(L, top);
+		return false;
+	}
+
+	CGlobalRendering::ScopedSecondaryViewport scopedVp(globalRendering, *aw, false);
+	lua_pushnumber(L, x);
+	lua_pushnumber(L, y);
+	lua_pushnumber(L, button);
+	bool handled = false;
+	if (lua_pcall(L, 3, 1, 0) != 0) {
+		LOG_L(L_ERROR, "[CLuaUI::%s] %s", __func__, lua_tostring(L, -1));
+	} else {
+		handled = lua_toboolean(L, -1) != 0;
+	}
+	lua_settop(L, top);
+	return handled;
+}
+
+void CLuaUI::AuxMouseMove(int auxId, int x, int y, int dx, int dy, int button)
+{
+	const int handlerRef = GetAuxHandlerRef(auxId);
+	const auto* aw = (globalRendering != nullptr) ? globalRendering->GetAuxWindow(auxId) : nullptr;
+	if (L == nullptr || handlerRef == LUA_NOREF || aw == nullptr || !aw->visible)
+		return;
+
+	LUA_CALL_IN_CHECK(L);
+	luaL_checkstack(L, 8, __func__);
+
+	const int top = lua_gettop(L);
+	lua_rawgeti(L, LUA_REGISTRYINDEX, handlerRef);
+	if (!lua_istable(L, -1)) {
+		lua_settop(L, top);
+		return;
+	}
+	lua_getfield(L, -1, "MouseMove");
+	if (!lua_isfunction(L, -1)) {
+		lua_settop(L, top);
+		return;
+	}
+
+	CGlobalRendering::ScopedSecondaryViewport scopedVp(globalRendering, *aw, false);
+	lua_pushnumber(L, x);
+	lua_pushnumber(L, y);
+	lua_pushnumber(L, dx);
+	lua_pushnumber(L, dy);
+	lua_pushnumber(L, button);
+	if (lua_pcall(L, 5, 0, 0) != 0) {
+		LOG_L(L_ERROR, "[CLuaUI::%s] %s", __func__, lua_tostring(L, -1));
+	}
+	lua_settop(L, top);
+}
+
+void CLuaUI::AuxMouseRelease(int auxId, int x, int y, int button)
+{
+	const int handlerRef = GetAuxHandlerRef(auxId);
+	const auto* aw = (globalRendering != nullptr) ? globalRendering->GetAuxWindow(auxId) : nullptr;
+	if (L == nullptr || handlerRef == LUA_NOREF || aw == nullptr || !aw->visible)
+		return;
+
+	LUA_CALL_IN_CHECK(L);
+	luaL_checkstack(L, 6, __func__);
+
+	const int top = lua_gettop(L);
+	lua_rawgeti(L, LUA_REGISTRYINDEX, handlerRef);
+	if (!lua_istable(L, -1)) {
+		lua_settop(L, top);
+		return;
+	}
+	lua_getfield(L, -1, "MouseRelease");
+	if (!lua_isfunction(L, -1)) {
+		lua_settop(L, top);
+		return;
+	}
+
+	CGlobalRendering::ScopedSecondaryViewport scopedVp(globalRendering, *aw, false);
+	lua_pushnumber(L, x);
+	lua_pushnumber(L, y);
+	lua_pushnumber(L, button);
+	if (lua_pcall(L, 3, 0, 0) != 0) {
+		LOG_L(L_ERROR, "[CLuaUI::%s] %s", __func__, lua_tostring(L, -1));
+	}
+	lua_settop(L, top);
+}
+
+bool CLuaUI::AuxMouseWheel(int auxId, bool up, float value)
+{
+	const int handlerRef = GetAuxHandlerRef(auxId);
+	const auto* aw = (globalRendering != nullptr) ? globalRendering->GetAuxWindow(auxId) : nullptr;
+	if (L == nullptr || handlerRef == LUA_NOREF || aw == nullptr || !aw->visible)
+		return false;
+
+	LUA_CALL_IN_CHECK(L, false);
+	luaL_checkstack(L, 6, __func__);
+
+	const int top = lua_gettop(L);
+	lua_rawgeti(L, LUA_REGISTRYINDEX, handlerRef);
+	if (!lua_istable(L, -1)) {
+		lua_settop(L, top);
+		return false;
+	}
+	lua_getfield(L, -1, "MouseWheel");
+	if (!lua_isfunction(L, -1)) {
+		lua_settop(L, top);
+		return false;
+	}
+
+	CGlobalRendering::ScopedSecondaryViewport scopedVp(globalRendering, *aw, false);
+	lua_pushboolean(L, up);
+	lua_pushnumber(L, value);
+	bool handled = false;
+	if (lua_pcall(L, 2, 1, 0) != 0) {
+		LOG_L(L_ERROR, "[CLuaUI::%s] %s", __func__, lua_tostring(L, -1));
+	} else {
+		handled = lua_toboolean(L, -1) != 0;
+	}
+	lua_settop(L, top);
+	return handled;
+}
+
+void CLuaUI::AuxViewResize(int auxId, int w, int h)
+{
+	const int handlerRef = GetAuxHandlerRef(auxId);
+	const auto* aw = (globalRendering != nullptr) ? globalRendering->GetAuxWindow(auxId) : nullptr;
+	if (L == nullptr || handlerRef == LUA_NOREF || aw == nullptr || !aw->visible)
+		return;
+
+	LUA_CALL_IN_CHECK(L);
+	luaL_checkstack(L, 6, __func__);
+
+	const int top = lua_gettop(L);
+	lua_rawgeti(L, LUA_REGISTRYINDEX, handlerRef);
+	if (!lua_istable(L, -1)) {
+		lua_settop(L, top);
+		return;
+	}
+	lua_getfield(L, -1, "Resize");
+	if (!lua_isfunction(L, -1)) {
+		lua_settop(L, top);
+		return;
+	}
+
+	CGlobalRendering::ScopedSecondaryViewport scopedVp(globalRendering, *aw, false);
+	lua_pushnumber(L, w);
+	lua_pushnumber(L, h);
+	if (lua_pcall(L, 2, 0, 0) != 0) {
+		LOG_L(L_ERROR, "[CLuaUI::%s] %s", __func__, lua_tostring(L, -1));
+	}
+	lua_settop(L, top);
+}
+
+void CLuaUI::DrawSecondaryScreen()
+{
+	DrawAuxScreen(1);
+}
+
+bool CLuaUI::SecondaryMousePress(int x, int y, int button)
+{
+	return AuxMousePress(1, x, y, button);
+}
+
+void CLuaUI::SecondaryMouseMove(int x, int y, int dx, int dy, int button)
+{
+	AuxMouseMove(1, x, y, dx, dy, button);
+}
+
+void CLuaUI::SecondaryMouseRelease(int x, int y, int button)
+{
+	AuxMouseRelease(1, x, y, button);
+}
+
+bool CLuaUI::SecondaryMouseWheel(bool up, float value)
+{
+	return AuxMouseWheel(1, up, value);
+}
+
+void CLuaUI::SecondaryViewResize(int w, int h)
+{
+	AuxViewResize(1, w, h);
 }
 
 
