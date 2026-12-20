@@ -1,0 +1,167 @@
+name: Multi-Window Release Build (Linux + Windows)
+
+on:
+  workflow_dispatch:
+    inputs:
+      engine_version:
+        description: 'Engine version string to report (for BAR server compatibility)'
+        type: string
+        default: '2026.09.03'
+      release_tag:
+        description: 'GitHub Release tag name'
+        type: string
+        default: 'multiwin-2026.09.03-beta1'
+  push:
+    tags:
+      - 'multiwin-*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-engine:
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - amd64-linux
+          - amd64-windows
+    name: Build ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Free disk space on runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h
+
+      - name: Checkout RecoilEngine
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          path: src
+
+      - name: Pull upstream Recoil builder image
+        id: resolve-image
+        run: |
+          source src/docker-build-v2/images_versions.sh
+          digest="${image_version[${{ matrix.target }}]}"
+          image="ghcr.io/beyond-all-reason/recoil-build-${{ matrix.target }}@${digest}"
+          echo "Pulling $image"
+          docker pull "$image"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+
+      - name: Configure, compile, and package
+        env:
+          ENGINE_VERSION: ${{ inputs.engine_version || '2026.09.03' }}
+        run: |
+          mkdir -p artifacts
+          docker run -i --rm \
+            -v /etc/passwd:/etc/passwd:ro \
+            -v /etc/group:/etc/group:ro \
+            --user="$(id -u):$(id -g)" \
+            -v "$(pwd)/src:/build/src:ro" \
+            -v "$(pwd)/artifacts:/build/artifacts:rw" \
+            "${{ steps.resolve-image.outputs.image }}" \
+            bash <<EOF
+          set -euo pipefail
+          cd /build/src/docker-build-v2/scripts
+          ./configure.sh -DSPRING_ENGINE_VERSION="${ENGINE_VERSION}"
+          ./compile.sh
+          ./split-debug-info.sh
+          ./package.sh -multiwin
+          EOF
+          ls -lh artifacts/
+
+      - name: Upload engine artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: engine-${{ matrix.target }}
+          path: artifacts/*.7z
+          compression-level: 0
+
+  package-widgets:
+    name: Package BAR Multi-Monitor Widgets
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout BAR UI fork
+        uses: actions/checkout@v4
+        with:
+          repository: RufusIbiza/Beyond-All-Reason
+          ref: feat/secondary-monitor-ui
+          path: bar
+
+      - name: Create bar-multiwin-widgets.zip
+        run: |
+          mkdir -p bundle/LuaUI/Widgets
+          cp bar/luaui/Widgets/gui_secondary_*.lua bundle/LuaUI/Widgets/
+
+          cat > bundle/bar-multiwin.sh <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          # Adjust DATA_DIR if you use AppImage (~/.local/share/Beyond All Reason/data) instead of Flatpak
+          DATA_DIR="${BAR_DATA_DIR:-$HOME/.var/app/info.beyondallreason.bar/data}"
+          SPRING_BIN="$DATA_DIR/engine/recoil_2026.09.03_multiwin/spring"
+          rm -f "$DATA_DIR/sl-connection.json"
+          export SDL_VIDEODRIVER="${SDL_VIDEODRIVER:-wayland}"
+          export SDL_MOUSE_FOCUS_CLICKTHROUGH=1
+          exec "$SPRING_BIN" --write-dir "$DATA_DIR" --isolation --menu rapid://byar-chobby:test "$@"
+          EOF
+          chmod +x bundle/bar-multiwin.sh
+
+          cat > bundle/bar-multiwin.bat <<'EOF'
+          @echo off
+          setlocal
+          set "DATA_DIR=%LOCALAPPDATA%\Programs\Beyond-All-Reason\data"
+          if not "%BAR_DATA_DIR%"=="" set "DATA_DIR=%BAR_DATA_DIR%"
+          set "SPRING_BIN=%DATA_DIR%\engine\recoil_2026.09.03_multiwin\spring.exe"
+          del /f /q "%DATA_DIR%\sl-connection.json" 2>nul
+          "%SPRING_BIN%" --write-dir "%DATA_DIR%" --isolation --menu rapid://byar-chobby:test %*
+          EOF
+
+          (cd bundle && zip -r ../bar-multiwin-widgets.zip .)
+          ls -lh bar-multiwin-widgets.zip
+
+      - name: Upload widgets bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: bar-multiwin-widgets
+          path: bar-multiwin-widgets.zip
+          compression-level: 0
+
+  create-release:
+    name: Create Draft GitHub Release
+    runs-on: ubuntu-latest
+    needs: [build-engine, package-widgets]
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-files
+          merge-multiple: true
+
+      - name: List release assets
+        run: ls -lh release-files/
+
+      - name: Create Draft Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event_name == 'push' && github.ref_name || inputs.release_tag }}
+          name: "BAR Multi-Window Engine + Widgets (${{ github.event_name == 'push' && github.ref_name || inputs.release_tag }})"
+          draft: true
+          prerelease: true
+          files: release-files/*
+          body: |
+            ## Multi-Window Secondary Monitor Support for Beyond All Reason
+
+            Drop-in engine + LuaUI overlay built on top of **Recoil `2026.09.03`** (online multiplayer & `BARb` AI compatible).
+
+            - **Linux (`amd64-linux-multiwin.7z`)**: Tested on Linux (Wayland/EGL + NVIDIA).
+            - **Windows (`amd64-windows-multiwin.7z`)**: **Experimental / seeking Windows testers!** Please report any issues (WGL context, VSync pacing, exclusive fullscreen, or DPI scaling) with your `infolog.txt`.
+            - **Widgets (`bar-multiwin-widgets.zip`)**: 8 `gui_secondary_*.lua` widgets + `bar-multiwin.sh` / `bar-multiwin.bat` launch helpers.
+
+            ### Quick Install (on top of an existing official BAR install)
+            1. Extract your platform's engine `.7z` into `<BAR data>/engine/recoil_2026.09.03_multiwin/`.
+            2. Extract `bar-multiwin-widgets.zip` into `<BAR data>/` (places widgets in `LuaUI/Widgets/`).
+            3. Launch with `bar-multiwin.sh` (Linux) or `bar-multiwin.bat` (Windows).
+            4. In-game, open **Settings → Custom/Plugins → Monitors** and select **Dual-Window**.
