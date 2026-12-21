@@ -296,18 +296,18 @@ bool CLuaUI::LoadCFunctions(lua_State* L)
 	return true;
 }
 
+// Compatibility helper for drop-in user-widget bundles on unpatched BAR installs
+// (removed on the upstream PR branch feat/secondary-monitor-window).
 int CLuaUI::GetRealWidgetHandler(lua_State* L)
 {
 	if (globalRendering == nullptr || !globalRendering->secondaryWindowEnabled)
 		return 0;
 
-	// First check global widgetHandler
 	lua_getglobal(L, "widgetHandler");
 	if (lua_istable(L, -1))
 		return 1;
 	lua_pop(L, 1);
 
-	// In BAR's barwidgets.lua, widgetHandler is a local upvalue of global DrawScreen
 	lua_getglobal(L, "DrawScreen");
 	if (lua_isfunction(L, -1)) {
 		for (int i = 1; i <= 16; ++i) {
@@ -315,7 +315,7 @@ int CLuaUI::GetRealWidgetHandler(lua_State* L)
 			if (upName == nullptr)
 				break;
 			if (std::strcmp(upName, "widgetHandler") == 0 && lua_istable(L, -1)) {
-				lua_remove(L, -2); // remove DrawScreen closure
+				lua_remove(L, -2);
 				return 1;
 			}
 			lua_pop(L, 1);
@@ -324,7 +324,6 @@ int CLuaUI::GetRealWidgetHandler(lua_State* L)
 	lua_pop(L, 1);
 	return 0;
 }
-
 
 int CLuaUI::GetAuxHandlerRef(int auxId) const
 {
@@ -370,7 +369,10 @@ int CLuaUI::SetSecondaryWindowHandler(lua_State* L)
  */
 int CLuaUI::GetSecondaryViewGeometry(lua_State* L)
 {
-	if (globalRendering == nullptr || !globalRendering->IsSecondaryWindowActive()) {
+	const auto* primary = (globalRendering != nullptr && globalRendering->IsSecondaryWindowActive())
+		? globalRendering->GetPrimaryAuxWindow()
+		: nullptr;
+	if (primary == nullptr) {
 		lua_pushnumber(L, 0);
 		lua_pushnumber(L, 0);
 		lua_pushnumber(L, 0);
@@ -379,12 +381,12 @@ int CLuaUI::GetSecondaryViewGeometry(lua_State* L)
 		lua_pushnumber(L, 0);
 		return 6;
 	}
-	lua_pushnumber(L, globalRendering->win2SizeX);
-	lua_pushnumber(L, globalRendering->win2UiHeight);
+	lua_pushnumber(L, primary->sizeX);
+	lua_pushnumber(L, primary->uiHeight);
 	lua_pushnumber(L, 0);
 	lua_pushnumber(L, 0);
-	lua_pushnumber(L, globalRendering->win2SizeX);
-	lua_pushnumber(L, globalRendering->win2SizeY);
+	lua_pushnumber(L, primary->sizeX);
+	lua_pushnumber(L, primary->sizeY);
 	return 6;
 }
 
@@ -400,7 +402,10 @@ int CLuaUI::GetSecondaryViewGeometry(lua_State* L)
  */
 int CLuaUI::GetSecondaryMouseState(lua_State* L)
 {
-	if (globalRendering == nullptr || !globalRendering->IsSecondaryWindowActive()) {
+	const auto* primary = (globalRendering != nullptr && globalRendering->IsSecondaryWindowActive())
+		? globalRendering->GetPrimaryAuxWindow()
+		: nullptr;
+	if (primary == nullptr) {
 		lua_pushnumber(L, 0);
 		lua_pushnumber(L, 0);
 		lua_pushboolean(L, false);
@@ -409,12 +414,12 @@ int CLuaUI::GetSecondaryMouseState(lua_State* L)
 		lua_pushboolean(L, true);
 		return 6;
 	}
-	lua_pushnumber(L, globalRendering->secMouseX);
-	lua_pushnumber(L, globalRendering->win2SizeY - 1 - globalRendering->secMouseY);
-	lua_pushboolean(L, globalRendering->secMouseButtons[1]);
-	lua_pushboolean(L, globalRendering->secMouseButtons[2]);
-	lua_pushboolean(L, globalRendering->secMouseButtons[3]);
-	lua_pushboolean(L, !globalRendering->secMouseInside);
+	lua_pushnumber(L, primary->mouseX);
+	lua_pushnumber(L, primary->sizeY - 1 - primary->mouseY);
+	lua_pushboolean(L, primary->mouseButtons[1]);
+	lua_pushboolean(L, primary->mouseButtons[2]);
+	lua_pushboolean(L, primary->mouseButtons[3]);
+	lua_pushboolean(L, !primary->mouseInside);
 	return 6;
 }
 
@@ -425,7 +430,8 @@ int CLuaUI::GetSecondaryMouseState(lua_State* L)
  */
 int CLuaUI::IsSecondaryWindowActive(lua_State* L)
 {
-	lua_pushboolean(L, globalRendering != nullptr && globalRendering->secondaryWindowEnabled && globalRendering->sdlWindow2 != nullptr);
+	const auto* primary = (globalRendering != nullptr) ? globalRendering->GetPrimaryAuxWindow() : nullptr;
+	lua_pushboolean(L, globalRendering != nullptr && globalRendering->secondaryWindowEnabled && primary != nullptr && primary->sdlWindow != nullptr);
 	return 1;
 }
 
@@ -442,8 +448,10 @@ int CLuaUI::SetSecondaryWindowEnabled(lua_State* L)
 	globalRendering->SetSecondaryWindowEnabled(enabled);
 	if (minimap != nullptr)
 		minimap->UpdateGeometry();
-	if (enabled && luaUI != nullptr && globalRendering->IsSecondaryWindowActive())
-		luaUI->SecondaryViewResize(globalRendering->win2SizeX, globalRendering->win2UiHeight);
+	if (enabled && luaUI != nullptr && globalRendering->IsSecondaryWindowActive()) {
+		if (const auto* primary = globalRendering->GetPrimaryAuxWindow())
+			luaUI->SecondaryViewResize(primary->sizeX, primary->uiHeight);
+	}
 	return 0;
 }
 
@@ -464,8 +472,10 @@ int CLuaUI::SetSecondaryWindowResolution(lua_State* L)
 	globalRendering->SetSecondaryWindowResolution(w, h, borderless);
 	if (minimap != nullptr)
 		minimap->UpdateGeometry();
-	if (luaUI != nullptr && globalRendering->IsSecondaryWindowActive())
-		luaUI->SecondaryViewResize(globalRendering->win2SizeX, globalRendering->win2UiHeight);
+	if (luaUI != nullptr && globalRendering->IsSecondaryWindowActive()) {
+		if (const auto* primary = globalRendering->GetPrimaryAuxWindow())
+			luaUI->SecondaryViewResize(primary->sizeX, primary->uiHeight);
+	}
 	return 0;
 }
 
@@ -480,8 +490,10 @@ int CLuaUI::SwapSecondaryWindowDisplays(lua_State* L)
 	globalRendering->SwapSecondaryWindowDisplays();
 	if (minimap != nullptr)
 		minimap->UpdateGeometry();
-	if (luaUI != nullptr && globalRendering->IsSecondaryWindowActive())
-		luaUI->SecondaryViewResize(globalRendering->win2SizeX, globalRendering->win2UiHeight);
+	if (luaUI != nullptr && globalRendering->IsSecondaryWindowActive()) {
+		if (const auto* primary = globalRendering->GetPrimaryAuxWindow())
+			luaUI->SecondaryViewResize(primary->sizeX, primary->uiHeight);
+	}
 	return 0;
 }
 

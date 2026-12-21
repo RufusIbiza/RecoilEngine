@@ -88,7 +88,6 @@ public:
 	bool IsAnyAuxMouseInside() const;
 	bool IsAuxSDLWindow(SDL_Window* win) const;
 	void ClearAllAuxMouseHover();
-	void SyncPrimaryAuxLegacyFields();
 
 	bool CreateSecondaryWindow(const char* title);
 	void DestroySecondaryWindow();
@@ -98,10 +97,11 @@ public:
 	void SetSecondaryWindowEnabled(bool enabled);
 	void SetSecondaryWindowResolution(int w, int h, bool borderless);
 	void SwapSecondaryWindowDisplays();
-	bool MakeCurrentSecondaryWindow() const;
 	bool MakeCurrentMainWindow() const;
-	void SwapSecondaryBuffers() const;
-	bool IsSecondaryWindowActive() const { return secondaryWindowEnabled && sdlWindow2 != nullptr && secondaryWindowVisible; }
+	bool IsSecondaryWindowActive() const {
+		const AuxWindow* primary = GetPrimaryAuxWindow();
+		return secondaryWindowEnabled && primary != nullptr && primary->sdlWindow != nullptr && primary->visible;
+	}
 
 	struct ScopedSecondaryViewport {
 		CGlobalRendering* gr;
@@ -463,24 +463,10 @@ public:
 	int nextAuxWindowId = 1;
 	int activeAuxWindowId = 0; // 0 = main window, >0 = AuxWindow::id currently rendering/handling input
 
-	// Legacy primary secondary-window convenience fields (synced with auxWindows[0])
-	SDL_Window* sdlWindow2 = nullptr;
 	uint32_t sdlWindowId = 0;
-	uint32_t sdlWindow2Id = 0;
 	bool secondaryWindowEnabled = false;
-	bool secondaryWindowVisible = false;
-	int secondaryWindowSettleFrames = 0;
 	bool renderingSecondaryWindow = false;
-	int win2SizeX = 0;
-	int win2SizeY = 0;
-	int win2UiHeight = 0;
-	int win2MinimapPosY = 0;
-	int win2MinimapSizeY = 0;
 	float secondaryWindowMinimapRatio = 0.5f;
-	int secMouseX = -10000;
-	int secMouseY = -10000;
-	bool secMouseInside = false;
-	std::array<bool, 6> secMouseButtons = {};
 public:
 	/**
 	* @brief maximum texture unit number

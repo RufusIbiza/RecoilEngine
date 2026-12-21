@@ -1107,7 +1107,6 @@ bool SpringApp::MainEventHandler(const SDL_Event& event)
 					switch (event.window.event) {
 						case SDL_WINDOWEVENT_SIZE_CHANGED: {
 							globalRendering->UpdateAuxWindowGeometry(*aw);
-							globalRendering->SyncPrimaryAuxLegacyFields();
 							if (aw->drawMinimap && minimap != nullptr)
 								minimap->UpdateGeometry();
 							if (luaUI != nullptr)

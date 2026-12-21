@@ -87,7 +87,6 @@ bool IMouseInput::HandleSDLMouseEvent(const SDL_Event& event)
 					aw->mouseX = event.motion.x;
 					aw->mouseY = event.motion.y;
 					aw->mouseInside = true;
-					globalRendering->SyncPrimaryAuxLegacyFields();
 					const int dx = event.motion.x - prevX;
 					const int dy = event.motion.y - prevY;
 					if (aw->minimapOwned && aw->drawMinimap && minimap != nullptr) {
@@ -110,7 +109,6 @@ bool IMouseInput::HandleSDLMouseEvent(const SDL_Event& event)
 					if (btn >= 0 && btn < static_cast<int>(aw->mouseButtons.size()))
 						aw->mouseButtons[btn] = true;
 					aw->activeButton = btn;
-					globalRendering->SyncPrimaryAuxLegacyFields();
 					if (aw->drawMinimap && event.button.y < aw->minimapSizeY && minimap != nullptr) {
 						globalRendering->renderingSecondaryWindow = true;
 						globalRendering->activeAuxWindowId = aw->id;
@@ -132,7 +130,7 @@ bool IMouseInput::HandleSDLMouseEvent(const SDL_Event& event)
 					const int btn = event.button.button;
 					if (btn >= 0 && btn < static_cast<int>(aw->mouseButtons.size()))
 						aw->mouseButtons[btn] = false;
-					globalRendering->SyncPrimaryAuxLegacyFields();
+					aw->activeButton = 0;
 					if (aw->minimapOwned && aw->drawMinimap && minimap != nullptr) {
 						globalRendering->renderingSecondaryWindow = true;
 						globalRendering->activeAuxWindowId = aw->id;
@@ -144,7 +142,6 @@ bool IMouseInput::HandleSDLMouseEvent(const SDL_Event& event)
 						const int luaY = aw->sizeY - 1 - event.button.y;
 						luaUI->AuxMouseRelease(aw->id, event.button.x, luaY, btn);
 					}
-					aw->activeButton = 0;
 				} break;
 				case SDL_MOUSEWHEEL: {
 					const bool up = event.wheel.y > 0;
@@ -162,12 +159,10 @@ bool IMouseInput::HandleSDLMouseEvent(const SDL_Event& event)
 				case SDL_WINDOWEVENT: {
 					if (event.window.event == SDL_WINDOWEVENT_ENTER) {
 						aw->mouseInside = true;
-						globalRendering->SyncPrimaryAuxLegacyFields();
 					} else if (event.window.event == SDL_WINDOWEVENT_LEAVE) {
 						aw->mouseInside = false;
 						aw->mouseX = -10000;
 						aw->mouseY = -10000;
-						globalRendering->SyncPrimaryAuxLegacyFields();
 					}
 				} break;
 				default:
