@@ -703,40 +703,6 @@ bool CGlobalRendering::CreateWindowAndContext(const char* title)
 	return true;
 }
 
-void CGlobalRendering::SyncPrimaryAuxLegacyFields()
-{
-	const AuxWindow* primary = GetPrimaryAuxWindow();
-	if (primary == nullptr) {
-		sdlWindow2 = nullptr;
-		sdlWindow2Id = 0;
-		secondaryWindowVisible = false;
-		secondaryWindowSettleFrames = 0;
-		win2SizeX = 0;
-		win2SizeY = 0;
-		win2UiHeight = 0;
-		win2MinimapPosY = 0;
-		win2MinimapSizeY = 0;
-		secMouseX = -10000;
-		secMouseY = -10000;
-		secMouseInside = false;
-		secMouseButtons.fill(false);
-		return;
-	}
-	sdlWindow2 = primary->sdlWindow;
-	sdlWindow2Id = primary->sdlWindowId;
-	secondaryWindowVisible = primary->visible;
-	secondaryWindowSettleFrames = primary->settleFrames;
-	win2SizeX = primary->sizeX;
-	win2SizeY = primary->sizeY;
-	win2UiHeight = primary->uiHeight;
-	win2MinimapPosY = primary->minimapPosY;
-	win2MinimapSizeY = primary->minimapSizeY;
-	secMouseX = primary->mouseX;
-	secMouseY = primary->mouseY;
-	secMouseInside = primary->mouseInside;
-	secMouseButtons = primary->mouseButtons;
-}
-
 int CGlobalRendering::CreateAuxWindow(const char* title, int displayIndex, int w, int h, bool borderless2, bool drawMinimap, float minimapRatio)
 {
 	SDL_SetHint(SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");
@@ -804,7 +770,6 @@ int CGlobalRendering::CreateAuxWindow(const char* title, int displayIndex, int w
 	aw.minimapRatio = drawMinimap ? std::clamp(minimapRatio, 0.2f, 0.8f) : 0.0f;
 	UpdateAuxWindowGeometry(aw);
 	auxWindows.push_back(aw);
-	SyncPrimaryAuxLegacyFields();
 
 	MakeCurrentMainWindow();
 	LOG("[GR::%s] Created aux window id=%d (sdlId=%u) on display %d size=(%d,%d) drawMinimap=%d minimapH=%d uiH=%d",
@@ -820,7 +785,6 @@ bool CGlobalRendering::DestroyAuxWindow(int auxId)
 			if (it->sdlWindow != nullptr)
 				SDL_DestroyWindow(it->sdlWindow);
 			auxWindows.erase(it);
-			SyncPrimaryAuxLegacyFields();
 			return true;
 		}
 	}
@@ -837,7 +801,6 @@ void CGlobalRendering::DestroyAllAuxWindows()
 			SDL_DestroyWindow(aw.sdlWindow);
 	}
 	auxWindows.clear();
-	SyncPrimaryAuxLegacyFields();
 }
 
 bool CGlobalRendering::ShowAuxWindow(int auxId, bool show)
@@ -858,7 +821,6 @@ bool CGlobalRendering::ShowAuxWindow(int auxId, bool show)
 		aw->visible = false;
 		aw->settleFrames = 0;
 	}
-	SyncPrimaryAuxLegacyFields();
 	return true;
 }
 
@@ -919,7 +881,6 @@ void CGlobalRendering::SetAuxWindowResolution(int auxId, int w, int h, bool bord
 			SDL_SetWindowPosition(aw->sdlWindow, bounds.x + std::max(0, (bounds.w - targetW) / 2), bounds.y + std::max(0, (bounds.h - targetH) / 2));
 	}
 	UpdateAuxWindowGeometry(*aw);
-	SyncPrimaryAuxLegacyFields();
 }
 
 CGlobalRendering::AuxWindow* CGlobalRendering::GetAuxWindow(int auxId)
@@ -966,8 +927,21 @@ bool CGlobalRendering::MakeCurrentAuxWindow(const AuxWindow& win) const
 
 void CGlobalRendering::SwapAuxWindowBuffers(const AuxWindow& win) const
 {
-	if (win.sdlWindow != nullptr && win.visible)
-		SDL_GL_SwapWindow(win.sdlWindow);
+	if (win.sdlWindow == nullptr || !win.visible)
+		return;
+
+	// Disable VSync for auxiliary swaps so they do not double-wait on VBlank (halving FPS on
+	// Windows WGL / Linux when VSync is active), then restore the context's swap interval.
+	// DwmFlush is intentionally not called here: SwapBuffers() already runs it once per frame
+	// for the primary window, and flushing again per aux window would stall for an extra VBlank.
+	const int prevSwapInterval = SDL_GL_GetSwapInterval();
+	if (prevSwapInterval != 0)
+		SDL_GL_SetSwapInterval(0);
+
+	SDL_GL_SwapWindow(win.sdlWindow);
+
+	if (prevSwapInterval != 0)
+		SDL_GL_SetSwapInterval(prevSwapInterval);
 }
 
 bool CGlobalRendering::HasActiveAuxWindow() const
@@ -1006,7 +980,6 @@ void CGlobalRendering::ClearAllAuxMouseHover()
 		aw.mouseX = -10000;
 		aw.mouseY = -10000;
 	}
-	SyncPrimaryAuxLegacyFields();
 }
 
 
@@ -1044,16 +1017,14 @@ void CGlobalRendering::ShowSecondaryWindow(bool show)
 
 void CGlobalRendering::UpdateSecondaryWindowGeometry()
 {
-	if (AuxWindow* primary = GetPrimaryAuxWindow()) {
+	if (AuxWindow* primary = GetPrimaryAuxWindow())
 		UpdateAuxWindowGeometry(*primary);
-		SyncPrimaryAuxLegacyFields();
-	}
 }
 
 int CGlobalRendering::GetSecondaryDisplayIndex() const
 {
-	if (sdlWindow2 != nullptr) {
-		const int idx = SDL_GetWindowDisplayIndex(sdlWindow2);
+	if (const AuxWindow* primary = GetPrimaryAuxWindow(); primary != nullptr && primary->sdlWindow != nullptr) {
+		const int idx = SDL_GetWindowDisplayIndex(primary->sdlWindow);
 		if (idx >= 0)
 			return idx;
 	}
@@ -1131,35 +1102,22 @@ void CGlobalRendering::SwapSecondaryWindowDisplays()
 		SDL_SetWindowFullscreen(sdlWindow, SDL_WINDOW_FULLSCREEN_DESKTOP);
 
 	// Move secondary window to newSecBounds
-	if (sdlWindow2 != nullptr) {
-		const bool secWasFS = (SDL_GetWindowFlags(sdlWindow2) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP)) != 0;
+	if (AuxWindow* primary = GetPrimaryAuxWindow(); primary != nullptr && primary->sdlWindow != nullptr) {
+		SDL_Window* secWin = primary->sdlWindow;
+		const bool secWasFS = (SDL_GetWindowFlags(secWin) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP)) != 0;
 		if (secWasFS)
-			SDL_SetWindowFullscreen(sdlWindow2, 0);
-		SDL_SetWindowPosition(sdlWindow2, isWayland ? SDL_WINDOWPOS_CENTERED_DISPLAY(curMain) : newSecBounds.x,
+			SDL_SetWindowFullscreen(secWin, 0);
+		SDL_SetWindowPosition(secWin, isWayland ? SDL_WINDOWPOS_CENTERED_DISPLAY(curMain) : newSecBounds.x,
 			isWayland ? SDL_WINDOWPOS_CENTERED_DISPLAY(curMain) : newSecBounds.y);
-		SDL_SetWindowSize(sdlWindow2, newSecBounds.w, newSecBounds.h);
+		SDL_SetWindowSize(secWin, newSecBounds.w, newSecBounds.h);
 		if (secWasFS || (isWayland && configHandler->GetBool("SecondaryWindowBorderless")))
-			SDL_SetWindowFullscreen(sdlWindow2, SDL_WINDOW_FULLSCREEN_DESKTOP);
+			SDL_SetWindowFullscreen(secWin, SDL_WINDOW_FULLSCREEN_DESKTOP);
 		UpdateSecondaryWindowGeometry();
 	}
 
 	UpdateGLConfigs();
 	UpdateGLGeometry();
 	LOG("[GR::%s] Swapped displays: main=%d secondary=%d", __func__, curSec, curMain);
-}
-
-bool CGlobalRendering::MakeCurrentSecondaryWindow() const
-{
-	if (sdlWindow2 == nullptr || glContext == nullptr)
-		return false;
-	glFlush();
-	if (SDL_GL_MakeCurrent(sdlWindow2, glContext) != 0) {
-		LOG_L(L_ERROR, "[GR::%s] SDL_GL_MakeCurrent(sdlWindow2) failed: %s", __func__, SDL_GetError());
-		// Restore main window context immediately so subsequent GL calls never run with a null context
-		SDL_GL_MakeCurrent(sdlWindow, glContext);
-		return false;
-	}
-	return true;
 }
 
 bool CGlobalRendering::MakeCurrentMainWindow() const
@@ -1172,12 +1130,6 @@ bool CGlobalRendering::MakeCurrentMainWindow() const
 		return false;
 	}
 	return true;
-}
-
-void CGlobalRendering::SwapSecondaryBuffers() const
-{
-	if (sdlWindow2 != nullptr && secondaryWindowVisible)
-		SDL_GL_SwapWindow(sdlWindow2);
 }
 
 CGlobalRendering::ScopedSecondaryViewport::ScopedSecondaryViewport(CGlobalRendering* gr_, bool setGLViewport)

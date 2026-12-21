@@ -133,7 +133,6 @@ private: // call-outs
 	static int GetAuxWindowCount(lua_State* L);
 	static int GetAuxWindowGeometry(lua_State* L);
 	static int SetAuxWindowHandler(lua_State* L);
-	static int GetRealWidgetHandler(lua_State* L);
 };
 
 
