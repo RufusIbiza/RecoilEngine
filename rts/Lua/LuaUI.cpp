@@ -453,7 +453,7 @@ int CLuaUI::SetSecondaryWindowResolution(lua_State* L)
 /***
  * Set the split layout mode of the primary secondary monitor window.
  * @function Spring.SetSecondaryWindowLayout
- * @param mode integer `0` = Auto (landscape when width > height), `1` = Portrait (minimap top), `2` = Landscape (minimap left).
+ * @param mode integer `0` = Auto, `1` = Portrait (minimap top), `2` = Landscape (secondary left, minimap top-right), `3` = Landscape (secondary right, minimap top-left).
  */
 int CLuaUI::SetSecondaryWindowLayout(lua_State* L)
 {
