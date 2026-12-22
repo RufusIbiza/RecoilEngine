@@ -67,7 +67,8 @@ public:
 		int minimapPosY = 0;
 		int minimapSizeX = 0;
 		int minimapSizeY = 0;
-		int layoutMode = 0; // 0 = auto (landscape if sizeX > sizeY), 1 = portrait (minimap top), 2 = landscape (minimap left)
+		int layoutMode = 0; // 0 = auto, 1 = portrait (minimap top), 2 = landscape (secondary on left, minimap top-right), 3 = landscape (secondary on right, minimap top-left)
+		int resolvedLayout = 1; // 1 = portrait, 2 = landscape-left, 3 = landscape-right
 		int mouseX = -10000;
 		int mouseY = -10000;
 		bool mouseInside = false;
@@ -76,9 +77,7 @@ public:
 		int activeButton = 0;
 
 		bool IsLandscapeLayout() const {
-			if (layoutMode == 2) return true;
-			if (layoutMode == 1) return false;
-			return sizeX > sizeY;
+			return resolvedLayout == 2 || resolvedLayout == 3;
 		}
 
 		bool IsPointInMinimap(int sdlX, int sdlY) const {

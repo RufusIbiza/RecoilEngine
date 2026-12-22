@@ -1652,8 +1652,15 @@ void CGame::DrawSecondaryWindow()
 			glColor4f(0.25f, 0.30f, 0.38f, 1.0f);
 			glBegin(GL_LINES);
 				if (aw->IsLandscapeLayout()) {
-					glVertex2f(static_cast<float>(aw->uiPosX), 0.0f);
-					glVertex2f(static_cast<float>(aw->uiPosX), static_cast<float>(aw->sizeY));
+					const float x0 = static_cast<float>(aw->minimapPosX);
+					const float x1 = static_cast<float>(aw->minimapPosX + aw->minimapSizeX);
+					const float y0 = static_cast<float>(aw->minimapPosY);
+					const float y1 = static_cast<float>(aw->sizeY);
+					const float innerX = (aw->minimapPosX > 0) ? x0 : x1;
+					glVertex2f(x0, y0);
+					glVertex2f(x1, y0);
+					glVertex2f(innerX, y0);
+					glVertex2f(innerX, y1);
 				} else {
 					glVertex2f(0.0f, static_cast<float>(aw->uiHeight));
 					glVertex2f(static_cast<float>(aw->sizeX), static_cast<float>(aw->uiHeight));

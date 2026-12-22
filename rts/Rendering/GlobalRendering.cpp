@@ -74,7 +74,7 @@ CONFIG(int, SecondaryWindowXResolution).defaultValue(0).description("Width of Se
 CONFIG(int, SecondaryWindowYResolution).defaultValue(0).description("Height of SecondaryWindow in pixels (0 = native display height).");
 CONFIG(bool, SecondaryWindowSwap).defaultValue(false).description("Swap which monitor hosts the main game window vs the secondary tactical window.");
 CONFIG(float, SecondaryWindowMinimapRatio).defaultValue(0.5f).minimumValue(0.2f).maximumValue(0.8f).description("Fraction of SecondaryWindow height (portrait) or width (landscape) allocated to the minimap.");
-CONFIG(int, SecondaryWindowLayout).defaultValue(0).minimumValue(0).maximumValue(2).description("Secondary monitor split layout: 0 = Auto (landscape if width > height, else portrait), 1 = Portrait (minimap top, UI bottom), 2 = Landscape (minimap left, UI right).");
+CONFIG(int, SecondaryWindowLayout).defaultValue(0).minimumValue(0).maximumValue(3).description("Secondary monitor split layout: 0 = Auto, 1 = Portrait (minimap top), 2 = Landscape (secondary left, minimap top-right), 3 = Landscape (secondary right, minimap top-left).");
 CONFIG(bool, TeamNanoSpray).defaultValue(true).headlessValue(false);
 
 CONFIG(int, MinimizeOnFocusLoss).defaultValue(0).minimumValue(0).maximumValue(1).description("When set to 1 minimize Window if it loses key focus when in fullscreen mode.");
@@ -712,7 +712,7 @@ int CGlobalRendering::CreateAuxWindow(const char* title, int displayIndex, int w
 	aw.borderless = borderless2;
 	aw.drawMinimap = drawMinimap;
 	aw.minimapRatio = drawMinimap ? std::clamp(minimapRatio, 0.2f, 0.8f) : 0.0f;
-	aw.layoutMode = std::clamp(configHandler->GetInt("SecondaryWindowLayout"), 0, 2);
+	aw.layoutMode = std::clamp(configHandler->GetInt("SecondaryWindowLayout"), 0, 3);
 	UpdateAuxWindowGeometry(aw);
 	auxWindows.push_back(aw);
 
@@ -782,14 +782,33 @@ void CGlobalRendering::UpdateAuxWindowGeometry(AuxWindow& win)
 	if (idx >= 0)
 		win.displayIndex = idx;
 
+	// Resolve layout: 1 = portrait, 2 = landscape (secondary on left, minimap top-right), 3 = landscape (secondary on right, minimap top-left)
+	if (win.layoutMode >= 1 && win.layoutMode <= 3) {
+		win.resolvedLayout = win.layoutMode;
+	} else if (win.sizeX > win.sizeY) {
+		int resolved = 2; // default landscape: secondary on left of main display
+		const int mainDisp = GetCurrentDisplayIndex();
+		if (mainDisp >= 0 && win.displayIndex >= 0 && mainDisp != win.displayIndex) {
+			SDL_Rect mainBounds = {0, 0, 0, 0};
+			SDL_Rect secBounds = {0, 0, 0, 0};
+			if (SDL_GetDisplayBounds(mainDisp, &mainBounds) == 0 && SDL_GetDisplayBounds(win.displayIndex, &secBounds) == 0) {
+				resolved = (secBounds.x > mainBounds.x) ? 3 : 2;
+			}
+		}
+		win.resolvedLayout = resolved;
+	} else {
+		win.resolvedLayout = 1;
+	}
+
 	if (win.drawMinimap && win.minimapRatio > 0.0f) {
 		if (win.IsLandscapeLayout()) {
-			win.minimapPosX = 0;
-			win.minimapPosY = 0;
-			win.minimapSizeX = std::max(1, int(win.sizeX * win.minimapRatio));
-			win.minimapSizeY = win.sizeY;
-			win.uiPosX = win.minimapSizeX;
-			win.uiWidth = std::max(1, win.sizeX - win.minimapSizeX);
+			win.minimapSizeX = std::max(1, int(win.sizeX * 0.62f));
+			win.minimapSizeY = std::max(1, int(win.sizeY * 0.56f));
+			win.minimapPosX = (win.resolvedLayout == 2) ? (win.sizeX - win.minimapSizeX) : 0;
+			win.minimapPosY = win.sizeY - win.minimapSizeY;
+			// Full-window LuaUI viewport so widgets can occupy both the bottom-inner zone and the full-height outer column
+			win.uiPosX = 0;
+			win.uiWidth = win.sizeX;
 			win.uiHeight = win.sizeY;
 		} else {
 			win.minimapPosX = 0;
@@ -1032,7 +1051,7 @@ void CGlobalRendering::SetSecondaryWindowResolution(int w, int h, bool borderles
 
 void CGlobalRendering::SetSecondaryWindowLayout(int mode)
 {
-	const int clamped = std::clamp(mode, 0, 2);
+	const int clamped = std::clamp(mode, 0, 3);
 	configHandler->Set("SecondaryWindowLayout", clamped);
 	if (AuxWindow* primary = GetPrimaryAuxWindow()) {
 		primary->layoutMode = clamped;
