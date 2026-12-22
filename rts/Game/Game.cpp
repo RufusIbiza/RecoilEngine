@@ -1636,10 +1636,10 @@ void CGame::DrawSecondaryWindow()
 		glClearColor(0.05f, 0.06f, 0.08f, 1.0f);
 		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
-		if (aw->drawMinimap && aw->minimapSizeY > 0 && minimap != nullptr) {
+		if (aw->drawMinimap && aw->minimapSizeX > 0 && aw->minimapSizeY > 0 && minimap != nullptr) {
 			minimap->DrawForSecondaryWindow();
 
-			// Subtle horizontal divider line between minimap and UI area
+			// Subtle divider line between minimap and UI area
 			glViewport(0, 0, aw->sizeX, aw->sizeY);
 			glMatrixMode(GL_PROJECTION);
 			glPushMatrix();
@@ -1651,8 +1651,13 @@ void CGame::DrawSecondaryWindow()
 			glDisable(GL_TEXTURE_2D);
 			glColor4f(0.25f, 0.30f, 0.38f, 1.0f);
 			glBegin(GL_LINES);
-				glVertex2f(0.0f, static_cast<float>(aw->uiHeight));
-				glVertex2f(static_cast<float>(aw->sizeX), static_cast<float>(aw->uiHeight));
+				if (aw->IsLandscapeLayout()) {
+					glVertex2f(static_cast<float>(aw->uiPosX), 0.0f);
+					glVertex2f(static_cast<float>(aw->uiPosX), static_cast<float>(aw->sizeY));
+				} else {
+					glVertex2f(0.0f, static_cast<float>(aw->uiHeight));
+					glVertex2f(static_cast<float>(aw->sizeX), static_cast<float>(aw->uiHeight));
+				}
 			glEnd();
 			glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
 			glPopMatrix();

@@ -3935,7 +3935,7 @@ int LuaUnsyncedRead::GetMouseState(lua_State* L)
 			? globalRendering->GetAuxWindow(globalRendering->activeAuxWindowId)
 			: globalRendering->GetPrimaryAuxWindow();
 		if (aw != nullptr) {
-			lua_pushnumber(L, aw->mouseX);
+			lua_pushnumber(L, aw->mouseX - aw->uiPosX);
 			lua_pushnumber(L, aw->sizeY - 1 - aw->mouseY);
 			lua_pushboolean(L, aw->mouseButtons[1]);
 			lua_pushboolean(L, aw->mouseButtons[2]);

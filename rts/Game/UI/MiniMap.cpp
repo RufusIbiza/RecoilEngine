@@ -489,9 +489,9 @@ void CMiniMap::UpdateGeometry()
 	if (const auto* primary = globalRendering->GetPrimaryAuxWindow();
 	    globalRendering->secondaryWindowEnabled && primary != nullptr && primary->sdlWindow != nullptr) {
 		SetAspectRatioGeometry(
-			primary->sizeX,
+			primary->minimapSizeX,
 			primary->minimapSizeY,
-			0,
+			primary->minimapPosX,
 			primary->minimapPosY,
 			MINIMAP_POSITION_CENTER
 		);

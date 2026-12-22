@@ -60,15 +60,34 @@ public:
 		int settleFrames = 0;
 		int sizeX = 0;
 		int sizeY = 0;
+		int uiPosX = 0;
+		int uiWidth = 0;
 		int uiHeight = 0;
+		int minimapPosX = 0;
 		int minimapPosY = 0;
+		int minimapSizeX = 0;
 		int minimapSizeY = 0;
+		int layoutMode = 0; // 0 = auto (landscape if sizeX > sizeY), 1 = portrait (minimap top), 2 = landscape (minimap left)
 		int mouseX = -10000;
 		int mouseY = -10000;
 		bool mouseInside = false;
 		std::array<bool, 6> mouseButtons = {};
 		bool minimapOwned = false;
 		int activeButton = 0;
+
+		bool IsLandscapeLayout() const {
+			if (layoutMode == 2) return true;
+			if (layoutMode == 1) return false;
+			return sizeX > sizeY;
+		}
+
+		bool IsPointInMinimap(int sdlX, int sdlY) const {
+			if (!drawMinimap || minimapSizeX <= 0 || minimapSizeY <= 0)
+				return false;
+			const int glY = sizeY - 1 - sdlY;
+			return sdlX >= minimapPosX && sdlX < (minimapPosX + minimapSizeX)
+				&& glY >= minimapPosY && glY < (minimapPosY + minimapSizeY);
+		}
 	};
 
 	int CreateAuxWindow(const char* title, int displayIndex, int w, int h, bool borderless, bool drawMinimap, float minimapRatio);
@@ -96,6 +115,7 @@ public:
 	int GetSecondaryDisplayIndex() const;
 	void SetSecondaryWindowEnabled(bool enabled);
 	void SetSecondaryWindowResolution(int w, int h, bool borderless);
+	void SetSecondaryWindowLayout(int mode);
 	void SwapSecondaryWindowDisplays();
 	bool MakeCurrentMainWindow() const;
 	bool IsSecondaryWindowActive() const {

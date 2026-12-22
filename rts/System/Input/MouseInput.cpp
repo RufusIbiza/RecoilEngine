@@ -96,8 +96,9 @@ bool IMouseInput::HandleSDLMouseEvent(const SDL_Event& event)
 						globalRendering->activeAuxWindowId = 0;
 						globalRendering->renderingSecondaryWindow = false;
 					} else if (luaUI != nullptr) {
+						const int luaX = event.motion.x - aw->uiPosX;
 						const int luaY = aw->sizeY - 1 - event.motion.y;
-						luaUI->AuxMouseMove(aw->id, event.motion.x, luaY, dx, -dy, aw->activeButton);
+						luaUI->AuxMouseMove(aw->id, luaX, luaY, dx, -dy, aw->activeButton);
 					}
 				} break;
 				case SDL_MOUSEBUTTONDOWN: {
@@ -109,7 +110,7 @@ bool IMouseInput::HandleSDLMouseEvent(const SDL_Event& event)
 					if (btn >= 0 && btn < static_cast<int>(aw->mouseButtons.size()))
 						aw->mouseButtons[btn] = true;
 					aw->activeButton = btn;
-					if (aw->drawMinimap && event.button.y < aw->minimapSizeY && minimap != nullptr) {
+					if (aw->IsPointInMinimap(event.button.x, event.button.y) && minimap != nullptr) {
 						globalRendering->renderingSecondaryWindow = true;
 						globalRendering->activeAuxWindowId = aw->id;
 						aw->minimapOwned = minimap->MousePress(event.button.x, event.button.y, btn);
@@ -118,8 +119,9 @@ bool IMouseInput::HandleSDLMouseEvent(const SDL_Event& event)
 					} else {
 						aw->minimapOwned = false;
 						if (luaUI != nullptr) {
+							const int luaX = event.button.x - aw->uiPosX;
 							const int luaY = aw->sizeY - 1 - event.button.y;
-							luaUI->AuxMousePress(aw->id, event.button.x, luaY, btn);
+							luaUI->AuxMousePress(aw->id, luaX, luaY, btn);
 						}
 					}
 				} break;
@@ -139,14 +141,15 @@ bool IMouseInput::HandleSDLMouseEvent(const SDL_Event& event)
 						globalRendering->renderingSecondaryWindow = false;
 						aw->minimapOwned = false;
 					} else if (luaUI != nullptr) {
+						const int luaX = event.button.x - aw->uiPosX;
 						const int luaY = aw->sizeY - 1 - event.button.y;
-						luaUI->AuxMouseRelease(aw->id, event.button.x, luaY, btn);
+						luaUI->AuxMouseRelease(aw->id, luaX, luaY, btn);
 					}
 				} break;
 				case SDL_MOUSEWHEEL: {
 					const bool up = event.wheel.y > 0;
 					const float val = static_cast<float>(event.wheel.y);
-					if (aw->drawMinimap && aw->mouseY < aw->minimapSizeY && minimap != nullptr) {
+					if (aw->IsPointInMinimap(aw->mouseX, aw->mouseY) && minimap != nullptr) {
 						globalRendering->renderingSecondaryWindow = true;
 						globalRendering->activeAuxWindowId = aw->id;
 						minimap->MouseWheel(up, val);
