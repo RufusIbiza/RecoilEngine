@@ -84,7 +84,8 @@ CONFIG(bool, SecondaryWindowBorderless).defaultValue(true).description("Use bord
 CONFIG(int, SecondaryWindowXResolution).defaultValue(0).description("Width of SecondaryWindow in pixels (0 = native display width).");
 CONFIG(int, SecondaryWindowYResolution).defaultValue(0).description("Height of SecondaryWindow in pixels (0 = native display height).");
 CONFIG(bool, SecondaryWindowSwap).defaultValue(false).description("Swap which monitor hosts the main game window vs the secondary tactical window.");
-CONFIG(float, SecondaryWindowMinimapRatio).defaultValue(0.5f).minimumValue(0.2f).maximumValue(0.8f).description("Fraction of SecondaryWindow height allocated to the top minimap.");
+CONFIG(float, SecondaryWindowMinimapRatio).defaultValue(0.5f).minimumValue(0.2f).maximumValue(0.8f).description("Fraction of SecondaryWindow height (portrait) or width (landscape) allocated to the minimap.");
+CONFIG(int, SecondaryWindowLayout).defaultValue(0).minimumValue(0).maximumValue(2).description("Secondary monitor split layout: 0 = Auto (landscape if width > height, else portrait), 1 = Portrait (minimap top, UI bottom), 2 = Landscape (minimap left, UI right).");
 CONFIG(bool, TeamNanoSpray).defaultValue(true).headlessValue(false);
 
 CONFIG(int, MinimizeOnFocusLoss).defaultValue(0).minimumValue(0).maximumValue(1).description("When set to 1 minimize Window if it loses key focus when in fullscreen mode.");
@@ -768,6 +769,7 @@ int CGlobalRendering::CreateAuxWindow(const char* title, int displayIndex, int w
 	aw.borderless = borderless2;
 	aw.drawMinimap = drawMinimap;
 	aw.minimapRatio = drawMinimap ? std::clamp(minimapRatio, 0.2f, 0.8f) : 0.0f;
+	aw.layoutMode = std::clamp(configHandler->GetInt("SecondaryWindowLayout"), 0, 2);
 	UpdateAuxWindowGeometry(aw);
 	auxWindows.push_back(aw);
 
@@ -838,12 +840,30 @@ void CGlobalRendering::UpdateAuxWindowGeometry(AuxWindow& win)
 		win.displayIndex = idx;
 
 	if (win.drawMinimap && win.minimapRatio > 0.0f) {
-		win.minimapSizeY = std::max(1, int(win.sizeY * win.minimapRatio));
-		win.uiHeight = std::max(1, win.sizeY - win.minimapSizeY);
-		win.minimapPosY = win.uiHeight;
+		if (win.IsLandscapeLayout()) {
+			win.minimapPosX = 0;
+			win.minimapPosY = 0;
+			win.minimapSizeX = std::max(1, int(win.sizeX * win.minimapRatio));
+			win.minimapSizeY = win.sizeY;
+			win.uiPosX = win.minimapSizeX;
+			win.uiWidth = std::max(1, win.sizeX - win.minimapSizeX);
+			win.uiHeight = win.sizeY;
+		} else {
+			win.minimapPosX = 0;
+			win.minimapSizeX = win.sizeX;
+			win.minimapSizeY = std::max(1, int(win.sizeY * win.minimapRatio));
+			win.uiPosX = 0;
+			win.uiWidth = win.sizeX;
+			win.uiHeight = std::max(1, win.sizeY - win.minimapSizeY);
+			win.minimapPosY = win.uiHeight;
+		}
 	} else {
+		win.minimapPosX = 0;
+		win.minimapSizeX = 0;
 		win.minimapSizeY = 0;
 		win.minimapPosY = win.sizeY;
+		win.uiPosX = 0;
+		win.uiWidth = win.sizeX;
 		win.uiHeight = win.sizeY;
 	}
 }
@@ -1067,6 +1087,16 @@ void CGlobalRendering::SetSecondaryWindowResolution(int w, int h, bool borderles
 		SetAuxWindowResolution(primary->id, w, h, borderless2);
 }
 
+void CGlobalRendering::SetSecondaryWindowLayout(int mode)
+{
+	const int clamped = std::clamp(mode, 0, 2);
+	configHandler->Set("SecondaryWindowLayout", clamped);
+	if (AuxWindow* primary = GetPrimaryAuxWindow()) {
+		primary->layoutMode = clamped;
+		UpdateAuxWindowGeometry(*primary);
+	}
+}
+
 void CGlobalRendering::SwapSecondaryWindowDisplays()
 {
 	if (numDisplays < 2 || sdlWindow == nullptr)
@@ -1175,21 +1205,21 @@ void CGlobalRendering::ScopedSecondaryViewport::InitForAux(const AuxWindow& win,
 
 	gr->renderingSecondaryWindow = true;
 	gr->activeAuxWindowId = win.id;
-	gr->viewPosX = 0;
+	gr->viewPosX = win.uiPosX;
 	gr->viewPosY = 0;
-	gr->viewSizeX = win.sizeX;
+	gr->viewSizeX = win.uiWidth;
 	gr->viewSizeY = win.uiHeight;
-	gr->winSizeX = win.sizeX;
+	gr->winSizeX = win.uiWidth;
 	gr->winSizeY = win.uiHeight;
-	gr->screenSizeX = win.sizeX;
+	gr->screenSizeX = win.uiWidth;
 	gr->screenSizeY = win.uiHeight;
 	gr->winPosX = 0;
 	gr->winPosY = 0;
-	gr->pixelX = 1.0f / std::max(1, win.sizeX);
+	gr->pixelX = 1.0f / std::max(1, win.uiWidth);
 	gr->pixelY = 1.0f / std::max(1, win.uiHeight);
 
 	static constexpr float2 screenParameters = { 0.36f, 0.60f };
-	const float vsx = static_cast<float>(win.sizeX);
+	const float vsx = static_cast<float>(win.uiWidth);
 	const float vsy = static_cast<float>(win.uiHeight);
 	const float hssx = 0.5f * vsx;
 	const float hssy = 0.5f * vsy;
@@ -1206,7 +1236,7 @@ void CGlobalRendering::ScopedSecondaryViewport::InitForAux(const AuxWindow& win,
 	gr->screenProjMatrix = CMatrix44f::ClipPerspProj(left, right, bottom, top, znear, zfar, gr->supportClipSpaceControl * 1.0f);
 
 	if (setGLViewport)
-		glViewport(0, 0, win.sizeX, win.uiHeight);
+		glViewport(win.uiPosX, 0, win.uiWidth, win.uiHeight);
 }
 
 CGlobalRendering::ScopedSecondaryViewport::~ScopedSecondaryViewport()

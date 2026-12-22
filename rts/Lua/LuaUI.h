@@ -124,6 +124,7 @@ private: // call-outs
 	static int IsSecondaryWindowActive(lua_State* L);
 	static int SetSecondaryWindowEnabled(lua_State* L);
 	static int SetSecondaryWindowResolution(lua_State* L);
+	static int SetSecondaryWindowLayout(lua_State* L);
 	static int SwapSecondaryWindowDisplays(lua_State* L);
 	static int GetSecondaryDisplayIndex(lua_State* L);
 	static int CreateAuxWindow(lua_State* L);

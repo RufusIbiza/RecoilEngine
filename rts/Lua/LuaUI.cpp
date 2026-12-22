@@ -281,6 +281,7 @@ bool CLuaUI::LoadCFunctions(lua_State* L)
 	REGISTER_LUA_CFUNC(IsSecondaryWindowActive);
 	REGISTER_LUA_CFUNC(SetSecondaryWindowEnabled);
 	REGISTER_LUA_CFUNC(SetSecondaryWindowResolution);
+	REGISTER_LUA_CFUNC(SetSecondaryWindowLayout);
 	REGISTER_LUA_CFUNC(SwapSecondaryWindowDisplays);
 	REGISTER_LUA_CFUNC(GetSecondaryDisplayIndex);
 	REGISTER_LUA_CFUNC(CreateAuxWindow);
@@ -351,9 +352,9 @@ int CLuaUI::GetSecondaryViewGeometry(lua_State* L)
 		lua_pushnumber(L, 0);
 		return 6;
 	}
-	lua_pushnumber(L, primary->sizeX);
+	lua_pushnumber(L, primary->uiWidth);
 	lua_pushnumber(L, primary->uiHeight);
-	lua_pushnumber(L, 0);
+	lua_pushnumber(L, primary->uiPosX);
 	lua_pushnumber(L, 0);
 	lua_pushnumber(L, primary->sizeX);
 	lua_pushnumber(L, primary->sizeY);
@@ -384,7 +385,7 @@ int CLuaUI::GetSecondaryMouseState(lua_State* L)
 		lua_pushboolean(L, true);
 		return 6;
 	}
-	lua_pushnumber(L, primary->mouseX);
+	lua_pushnumber(L, primary->mouseX - primary->uiPosX);
 	lua_pushnumber(L, primary->sizeY - 1 - primary->mouseY);
 	lua_pushboolean(L, primary->mouseButtons[1]);
 	lua_pushboolean(L, primary->mouseButtons[2]);
@@ -420,7 +421,7 @@ int CLuaUI::SetSecondaryWindowEnabled(lua_State* L)
 		minimap->UpdateGeometry();
 	if (enabled && luaUI != nullptr && globalRendering->IsSecondaryWindowActive()) {
 		if (const auto* primary = globalRendering->GetPrimaryAuxWindow())
-			luaUI->SecondaryViewResize(primary->sizeX, primary->uiHeight);
+			luaUI->SecondaryViewResize(primary->uiWidth, primary->uiHeight);
 	}
 	return 0;
 }
@@ -444,7 +445,27 @@ int CLuaUI::SetSecondaryWindowResolution(lua_State* L)
 		minimap->UpdateGeometry();
 	if (luaUI != nullptr && globalRendering->IsSecondaryWindowActive()) {
 		if (const auto* primary = globalRendering->GetPrimaryAuxWindow())
-			luaUI->SecondaryViewResize(primary->sizeX, primary->uiHeight);
+			luaUI->SecondaryViewResize(primary->uiWidth, primary->uiHeight);
+	}
+	return 0;
+}
+
+/***
+ * Set the split layout mode of the primary secondary monitor window.
+ * @function Spring.SetSecondaryWindowLayout
+ * @param mode integer `0` = Auto (landscape when width > height), `1` = Portrait (minimap top), `2` = Landscape (minimap left).
+ */
+int CLuaUI::SetSecondaryWindowLayout(lua_State* L)
+{
+	if (globalRendering == nullptr)
+		return 0;
+	const int mode = luaL_checkint(L, 1);
+	globalRendering->SetSecondaryWindowLayout(mode);
+	if (minimap != nullptr)
+		minimap->UpdateGeometry();
+	if (luaUI != nullptr && globalRendering->IsSecondaryWindowActive()) {
+		if (const auto* primary = globalRendering->GetPrimaryAuxWindow())
+			luaUI->SecondaryViewResize(primary->uiWidth, primary->uiHeight);
 	}
 	return 0;
 }
@@ -462,7 +483,7 @@ int CLuaUI::SwapSecondaryWindowDisplays(lua_State* L)
 		minimap->UpdateGeometry();
 	if (luaUI != nullptr && globalRendering->IsSecondaryWindowActive()) {
 		if (const auto* primary = globalRendering->GetPrimaryAuxWindow())
-			luaUI->SecondaryViewResize(primary->sizeX, primary->uiHeight);
+			luaUI->SecondaryViewResize(primary->uiWidth, primary->uiHeight);
 	}
 	return 0;
 }
@@ -609,7 +630,7 @@ int CLuaUI::SetAuxWindowResolution(lua_State* L)
 		if (aw->drawMinimap && minimap != nullptr)
 			minimap->UpdateGeometry();
 		if (luaUI != nullptr && aw->visible)
-			luaUI->AuxViewResize(auxId, aw->sizeX, aw->uiHeight);
+			luaUI->AuxViewResize(auxId, aw->uiWidth, aw->uiHeight);
 	}
 	return 0;
 }
@@ -647,7 +668,7 @@ int CLuaUI::GetAuxWindowGeometry(lua_State* L)
 		lua_pushnumber(L, 0);
 		return 5;
 	}
-	lua_pushnumber(L, aw->sizeX);
+	lua_pushnumber(L, aw->uiWidth);
 	lua_pushnumber(L, aw->uiHeight);
 	lua_pushnumber(L, aw->sizeY);
 	lua_pushnumber(L, aw->minimapSizeY);
@@ -704,7 +725,7 @@ void CLuaUI::DrawAuxScreen(int auxId)
 	LuaOpenGL::EnableDrawScreen();
 	LuaOpenGL::SetDrawingEnabled(L, true);
 
-	lua_pushnumber(L, aw->sizeX);
+	lua_pushnumber(L, aw->uiWidth);
 	lua_pushnumber(L, aw->uiHeight);
 	if (lua_pcall(L, 2, 0, 0) != 0) {
 		LOG_L(L_ERROR, "[CLuaUI::%s] %s", __func__, lua_tostring(L, -1));

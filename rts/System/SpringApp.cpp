@@ -1115,7 +1115,7 @@ bool SpringApp::MainEventHandler(const SDL_Event& event)
 							if (aw->drawMinimap && minimap != nullptr)
 								minimap->UpdateGeometry();
 							if (luaUI != nullptr)
-								luaUI->AuxViewResize(aw->id, aw->sizeX, aw->uiHeight);
+								luaUI->AuxViewResize(aw->id, aw->uiWidth, aw->uiHeight);
 						} break;
 						case SDL_WINDOWEVENT_FOCUS_GAINED: {
 							KeyInput::Update(keyBindings.GetFakeMetaKey());
